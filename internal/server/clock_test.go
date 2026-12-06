@@ -1,15 +1,18 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/protocol"
 )
@@ -334,5 +337,87 @@ func TestThePrekeyCeilingAndTheDateOnAnAnswer(t *testing.T) {
 	e.clock.Add(100 * 24 * time.Hour)
 	if got, want := e.do("GET", e.raw().path(""), nil, "").header.Get("Date"), e.clock.Now().UTC().Format(http.TimeFormat); got != want {
 		t.Errorf("an answer is dated %q, and the server's clock reads %q", got, want)
+	}
+}
+
+// slowBody is a request body that gives its first part, then waits until the
+// server has begun to read it (begun), calls move, which moves the server's
+// clock on, and gives the rest: a body that takes that long to arrive, by the
+// server's clock.
+type slowBody struct {
+	first, rest []byte
+	begun       <-chan struct{}
+	move        func()
+}
+
+func (b *slowBody) Read(p []byte) (int, error) {
+	if len(b.first) > 0 {
+		n := copy(p, b.first)
+		b.first = b.first[n:]
+		return n, nil
+	}
+	if b.move != nil {
+		<-b.begun
+		b.move()
+		b.move = nil
+	}
+	if len(b.rest) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, b.rest)
+	b.rest = b.rest[n:]
+	return n, nil
+}
+
+// signal is a request body that closes begun at its first Read.
+type signal struct {
+	io.ReadCloser
+	once  *sync.Once
+	begun chan struct{}
+}
+
+func (s signal) Read(p []byte) (int, error) {
+	s.once.Do(func() { close(s.begun) })
+	return s.ReadCloser.Read(p)
+}
+
+// An answer is dated as it is made, not when its request arrived (RFC 9110
+// §6.6.1): a send whose body takes longer than protocol.PassSkew to arrive,
+// by the server's clock, is answered dated at its end, so a client whose clock
+// is right takes the receipt rather than stopping at it (PROTOCOL.md §12.1).
+func TestAnAnswerIsDatedWhenItIsMade(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, relaxed())
+	from, to := e.raw().register(protocol.PrekeyLifetime), e.raw().register(protocol.PrekeyLifetime)
+	var ct bytes.Buffer
+	w, err := age.Encrypt(&ct, to.keys[1].Recipient())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write(bytes.Repeat([]byte("x"), 32<<10))
+	_ = w.Close()
+	send := to.sealed(1, ct.Bytes())
+	took := protocol.PassSkew + time.Minute
+	begun, once := make(chan struct{}), &sync.Once{}
+	e.setMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		r.Body = signal{r.Body, once, begun}
+		next.ServeHTTP(w, r)
+	})
+	// The first part is past what the transport buffers, so the request's
+	// head reaches the server before the rest is given.
+	split := 16 << 10
+	arrived := e.clock.Now()
+	body := &slowBody{first: send.ciphertext[:split], rest: send.ciphertext[split:], begun: begun, move: func() { e.clock.Add(took) }}
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+to.path("/messages")+"?"+send.Encode(), body)
+	req.ContentLength = int64(len(send.ciphertext))
+	req.Header.Set("Content-Type", protocol.CiphertextContentType)
+	req.Header.Set("Authorization", from.pass(1))
+	resp, err := e.httpClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if got, want := resp.Header.Get("Date"), arrived.Add(took).UTC().Format(http.TimeFormat); resp.StatusCode != http.StatusCreated || got != want {
+		t.Fatalf("a send whose body took %v: %d, dated %q; want 201, dated %q, not %q, when it arrived", took, resp.StatusCode, got, want, arrived.UTC().Format(http.TimeFormat))
 	}
 }
