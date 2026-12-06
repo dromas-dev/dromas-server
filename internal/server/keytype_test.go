@@ -300,11 +300,11 @@ func TestARememberedPassEndsWithItsCertificate(t *testing.T) {
 	}
 	r.prekeyUnder(r.work[2], 1, now.Add(5*time.Minute), nil)
 	e.want(e.do("PUT", r.path(""), r.registration(1), r.pass(1)), 201, "")
-	pass := r.pass(1) // good for ten minutes: five past the certificate's end
+	pass := r.pass(1) // good for protocol.PassLifetime, past the certificate's end
 	e.want(e.do("GET", r.path("/messages"), nil, pass), 200, "")
 	e.clock.Add(4 * time.Minute)
 	e.want(e.do("GET", r.path("/messages"), nil, pass), 200, "")
-	e.clock.Add(2 * time.Minute) // the certificate has ended, and the pass has four minutes left
+	e.clock.Add(2 * time.Minute) // the certificate has ended, and the pass has not
 	e.want(e.do("GET", r.path("/messages"), nil, pass), 401, protocol.CodePassExpired)
 }
 
