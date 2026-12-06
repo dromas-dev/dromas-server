@@ -593,25 +593,53 @@ func apiHeaders(h http.Header) {
 }
 
 // dated dates every answer by the server's own clock, the one its checks
-// read. A client whose pass or statement is refused for its time compares
-// that date with its own clock (PROTOCOL.md §12.1): it is how a refusal for a
-// time says what this clock reads. Every check here is exact at this clock,
-// and a client makes what it sends with room for a clock that is off
-// (PROTOCOL.md §3.4), so a refusal for a time is nearly always a clock that
-// is off by more.
+// read, as the answer's head is written (datedWriter), so an answer made after
+// a long body or a hold says what the clock read when it was made: RFC 9110
+// §6.6.1 has a server generate Date as close as it can to when it generates
+// the answer. A client compares that date with its own clock at every answer
+// and stops where they differ by more than protocol.PassSkew (PROTOCOL.md
+// §12.1), and a refusal for a time is how this clock's reading is told. Every
+// check here is exact at this clock, and a client makes what it sends with
+// room for a clock that is off (PROTOCOL.md §3.4), so a refusal for a time is
+// nearly always a clock that is off by more.
 func (s *Server) dated(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.date(w)
-		h.ServeHTTP(w, r)
+		h.ServeHTTP(&datedWriter{ResponseWriter: w, now: s.now}, r)
 	})
 }
 
-// date sets the answer's Date to the server's clock now: at the request's
-// arrival (dated), and again when a held list wakes, so an answer made after a
-// hold says what the clock read when its checks were made.
-func (s *Server) date(w http.ResponseWriter) {
-	w.Header().Set("Date", s.now().UTC().Format(http.TimeFormat))
+// datedWriter sets the answer's Date to the clock now as its head is
+// written: at the WriteHeader of its final status, or at its first Write, which
+// writes a head of 200. Whatever Date the handler set is replaced, a site's
+// own among them, so an answer carries one (a field that is not a list is
+// never sent twice, RFC 9110 §5.3).
+type datedWriter struct {
+	http.ResponseWriter
+	now  func() time.Time
+	done bool
 }
+
+func (w *datedWriter) WriteHeader(code int) {
+	if code >= http.StatusOK { // an interim answer's head is not the answer's
+		w.date()
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *datedWriter) Write(b []byte) (int, error) {
+	w.date()
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *datedWriter) date() {
+	if !w.done {
+		w.done = true
+		w.Header().Set("Date", w.now().UTC().Format(http.TimeFormat))
+	}
+}
+
+// Unwrap lets http.ResponseController reach the connection.
+func (w *datedWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // whenReady answers 503 while the store cannot show that its memory is
 // current: until its feed is synced, and while it is unsynced. A

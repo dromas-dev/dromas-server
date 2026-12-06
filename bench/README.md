@@ -28,7 +28,7 @@ awk '{print $14+$15}' /proc/$SP/stat                      # CPU ticks after → 
 kill $SP
 ```
 
-A pass lasts ten minutes, so the whole run fits in one. `poll-cli N` alone polls `poll/srv` (`go build` it and run it the same way), the model above.
+A pass lasts an hour, so the whole run fits in one. `poll-cli N` alone polls `poll/srv` (`go build` it and run it the same way), the model above.
 
 - **Five of these measure designs the server does not use, kept as measurements:** `crypto/tag_test.go` times a check of an `ssh-ed25519` recipient's tag, for one SSH key that both signs and receives; `crypto/token_test.go` times the HMAC check of an owner token, where the server checks a pass the mailbox signs; `poll/srv` checks such a token and answers an empty list as `[]`, where the server checks a pass and answers an object; and `crypto/base64_test.go` and the de-armor benchmark are for a ciphertext carried as base64 inside JSON, where a send and a fetch carry it as the body itself, raw.
 - **SSHSIG is EMULATED** in `crypto/`: SHA-512 of the message plus an Ed25519 verify over the small signed blob, with no SSHSIG parser. A real parser adds negligible cost.

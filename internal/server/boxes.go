@@ -128,7 +128,8 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) error {
 	}
 	// The pass, by the signer of the statement: the identity, or a working
 	// key under the certificate, which shows the identity chose that key;
-	// and a pass minutes old shows that its holder is here now.
+	// and a pass, which runs out at most protocol.MaxPassLifetime ahead,
+	// shows that its holder was here within that time.
 	if err := s.checkPassBounded(r, h, string(id.PublicKey().Marshal()), signerHash(id, signer), signer.Rank()); err != nil {
 		return err
 	}

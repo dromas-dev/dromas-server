@@ -124,7 +124,7 @@ recipe(){ local home=$1; shift; DR_HOME=$home bash -c ". '$SCRIPT'; $*"; }   # a
 gocli(){ local home=$1; shift; mkdir -p -m 700 "$home" && { [ -e "$home.toml" ] || printf 'base-dir = "%s"\nmail-dir = "%s/mail"\n[policy]\nunknown = "inbox"\n' "$home" "$home" > "$home.toml"; } && DROMAS_CONFIG=$home.toml "$work/dromas" "$@"; }
 holds(){ DROMAS_SERVER_URL=http://127.0.0.1:9 gocli "$1" revocation ask "$2" 2> /dev/null | jq -e '.type == "revoked"' > /dev/null; }   # <go mailbox> <address>: it keeps a revocation of the address, with no server to ask (a mailbox keeps its records in its state file)
 through(){ gocli "$1" revocation ask "$2" 2> /dev/null | jq -r 'select(.type == "certificates_revoked") | .revocation_serial'; }   # <go mailbox> <address> → the serial its revocation of certificates runs through, as the mailbox holds it once it has asked
-passof(){ local a t; a=$(cat "$1/address") && t=$(date -u -d "@$(( $(date +%s) + 600 ))" +%Y-%m-%dT%H:%M:%SZ) \
+passof(){ local a t; a=$(cat "$1/address") && t=$(date -u -d "@$(( $(date +%s) + 3600 ))" +%Y-%m-%dT%H:%M:%SZ) \
   && printf 'dromas-pass-v1\n%s\n%s\n%s\n' "$a" "${2:-${DR_SERVER_URL#http://}}" "$t" | ssh-keygen -q -Y sign -n "dromas-pass-v1:$a" -f "$1/identity" > "$work/pass.sig" \
   && printf 'dromas-pass address="%s", not_after="%s", signature="%s"' "$a" "$t" "$(base64 < "$work/pass.sig" | tr -d '\n')"; }   # <go mailbox> → a pass its identity signs, which a server always takes, as PROTOCOL.md §8 makes one with ssh-keygen
 linkof(){ jq -er 'select(.type == "mailbox") | .link'; }      # a mailbox line, as init and addr print one → its link
@@ -212,13 +212,15 @@ recipe "$R" "dr_send $GPL '$work/body5'" && out=$(gocli "$GP" recv 2> "$work/err
 
 # --- 5. a mailbox whose clock is off from the server's (PROTOCOL.md §15.7) ---
 # The recipe reads one clock, dr_now, which is set apart here; the server and the Go mailboxes keep the real one. Every check is
-# exact at the server's clock: a pass is taken up to protocol.MaxPassLifetime ahead, its room past the protocol.PassLifetime a client
-# signs one for, and a statement up to protocol.MaxSkew past the longest a client signs one for. The room is read from the client module.
+# exact at the server's clock, and a client stops at an answer the server dates more than protocol.PassSkew from its own clock
+# (PROTOCOL.md §12.1), the room a pass leaves, read from the client module. Each mailbox runs a minute inside that room, or a minute
+# past it, as the real clock moves on while it runs. The server's own edges, past what a client runs at, are its Go tests'.
 clock(){ echo "dr_now(){ echo \$((\$(date -u +%s) + ($1))); }"; }   # <seconds> → the recipe's clock, that far from the real one
 mkdir -p "$work/room" && printf '%s\n' 'package main' 'import ("fmt"; "github.com/dromas-dev/dromas-client/protocol")' \
-  'func main() { fmt.Println(int64((protocol.MaxPassLifetime - protocol.PassLifetime).Seconds())) }' > "$work/room/main.go" \
+  'func main() { fmt.Println(int64(protocol.PassSkew.Seconds())) }' > "$work/room/main.go" \
   && room=$(cd "$repo" && go run "$work/room/main.go") || { echo "no pass room"; exit 1; }
-for c in "-540 9 minutes slow" "$((room - 60)) a minute short of a pass's room fast"; do
+stops(){ grep -q "This client stops when its clock and its server's differ by more than $((room / 60)) minutes" <<< "$1"; }   # <output> → whether the recipe stopped at an answer's Date
+for c in "$((60 - room)) a minute short of the room slow" "$((room - 60)) a minute short of the room fast"; do
   off=${c%% *}; name=${c#* }; d="$work/clock$off"; gf="$work/gf$off"
   L=$(recipe "$d" "$(clock "$off"); dr_init" 2> "$work/err" | linkof) && A=${L##*/} && dr_isaddr "$A" && GFL=$(gocli "$gf" init | linkof) && GFA=${GFL##*/} \
     && printf 'to the mailbox whose clock is off\n' | gocli "$gf" send "$L" > /dev/null \
@@ -228,11 +230,11 @@ for c in "-540 9 minutes slow" "$((room - 60)) a minute short of a pass's room f
     && recipe "$d" "$(clock "$off"); dr_rekey" 2>> "$work/err" \
     && ok "a recipe mailbox whose clock is $name registers, renews, and exchanges messages with a Go mailbox made that moment" || bad "clock $name: $out $(cat "$work/err")"
 done
-out=$(recipe "$work/clock-late" "$(clock -660); dr_init" 2>&1); [ $? -ne 0 ] && problem "$out" | grep -qx '401 pass_expired' \
-  && ok "a recipe mailbox 11 minutes slow is refused at its pass: 401 pass_expired" || bad "clock 11 minutes slow: $out"
-out=$(recipe "$work/clock-early" "$(clock 3660); dr_init" 2>&1); [ $? -ne 0 ] && problem "$out" | grep -qx '400 invalid_validity_period' \
+out=$(recipe "$work/clock-late" "$(clock $((-room - 60))); dr_init" 2>&1); [ $? -ne 0 ] && stops "$out" \
+  && ok "a recipe mailbox a minute past the room slow stops at the server's first answer, by its Date" || bad "clock a minute past the room slow: $out"
+out=$(recipe "$work/clock-early" "$(clock $((room + 60))); dr_init" 2>&1); [ $? -ne 0 ] && stops "$out" \
   && L=$(recipe "$work/clock-early" "dr_init" 2> "$work/err" | linkof) && dr_isaddr "${L##*/}" \
-  && ok "a recipe mailbox first made 61 minutes fast is refused, 400 invalid_validity_period; with the clock right, the same mailbox registers" || bad "clock 61 minutes fast: $out $(cat "$work/err")"
+  && ok "a recipe mailbox first made a minute past the room fast stops at the server's first answer, by its Date; with the clock right, the same mailbox registers" || bad "clock a minute past the room fast: $out $(cat "$work/err")"
 
 # --- 6. revocation (PROTOCOL.md §10.1): the server keeps the identity's own signature and shows it in the read of the mailbox, and each client checks it ---
 V1="$work/v1"; V2="$work/v2"; V3="$work/v3"; V4="$work/v4"; V5="$work/v5"

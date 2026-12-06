@@ -302,7 +302,7 @@ func (s *Server) passCheck(r *http.Request, a protocol.Address, key string, sign
 			"the pass has run out")
 	}
 	if p.NotAfter.After(now.Add(protocol.MaxPassLifetime)) {
-		return passBy{}, fail(protocol.CodePassExpired, fmt.Sprintf("%s; refused again, this machine's clock reads more than %d minutes ahead of the server's: check it", hintNewPass, (protocol.MaxPassLifetime-protocol.PassLifetime)/time.Minute),
+		return passBy{}, fail(protocol.CodePassExpired, fmt.Sprintf("%s; refused again, this machine's clock reads more than %d minutes ahead of the server's: check it", hintNewPass, protocol.PassSkew/time.Minute),
 			fmt.Sprintf("the pass runs out more than %d minutes from now", protocol.MaxPassLifetime/time.Minute))
 	}
 	// The signing key's hash, then the signature: what refuses a pass that

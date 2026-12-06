@@ -44,10 +44,10 @@ func SiteBackend(raw string) (*url.URL, error) {
 // each header a proxy or CDN names a client's address by (clientHeaders;
 // Rewrite drops only Forwarded and X-Forwarded-{For,Host,Proto};
 // dromas-dev/dromas-client#504 item 2, dromas-dev/dromas-server#124 item 2).
-// The answer is dated by this server's clock alone: the backend's own Date
-// is dropped, since dated has set this server's (a field that is not a list
-// is never sent twice, RFC 9110 §5.3; dromas-dev/dromas-server#135). The
-// backend is asked for the codings the client
+// The answer is dated by this server's clock alone: dated replaces the
+// backend's own Date with this server's as the head is written (a field that
+// is not a list is never sent twice, RFC 9110 §5.3;
+// dromas-dev/dromas-server#135). The backend is asked for the codings the client
 // asked for and no other: net/http's transport would ask for gzip itself
 // where the client asked for none, and undo it on the way back, so its own
 // compression is off. A backend that does not answer is a 502, and a
@@ -73,10 +73,6 @@ func (s *Server) siteProxy(backend *url.URL) http.Handler {
 			if proto := r.In.Header.Get("X-Forwarded-Proto"); s.fromProxy(r.In) && (proto == "http" || proto == "https") {
 				r.Out.Header.Set("X-Forwarded-Proto", proto)
 			}
-		},
-		ModifyResponse: func(resp *http.Response) error {
-			resp.Header.Del("Date")
-			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			// r is the request as passed, its body the one paced

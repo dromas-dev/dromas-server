@@ -11,8 +11,9 @@ import (
 
 // A message this server still serves is one its reader takes: each post is
 // dated afresh, and the server keeps a message the TTL less the hour after it
-// received it, so a reader whose clock the server takes refuses none as
-// stale before its expires_at (PROTOCOL.md §12.2, §13). A message mailbox_full
+// received it, so a reader whose clock is within protocol.PassSkew of the
+// server's, where a client runs (PROTOCOL.md §12.1), refuses none as stale
+// before its expires_at (PROTOCOL.md §12.2, §13). A message mailbox_full
 // held in its sender's outbox is the case the TTL's promise is for, read as
 // seldom as a mailbox's prekey lets it (client.RecvWithin).
 func TestAMessageIsTakenWhileTheServerServesIt(t *testing.T) {
@@ -62,9 +63,9 @@ func TestAMessageIsTakenWhileTheServerServesIt(t *testing.T) {
 		sender, reader time.Duration
 		before         time.Duration // read this long before the receipt's expires_at
 	}{
-		{"sender 9m slow, reader fast, read 30m before expires_at", -9 * time.Minute, passRoom - time.Minute, 30 * time.Minute},
-		{"sender 9m slow, reader fast, read a minute before expires_at", -9 * time.Minute, passRoom - time.Minute, time.Minute},
-		{"sender fast, reader 9m slow, read a minute before expires_at", passRoom - time.Minute, -9 * time.Minute, time.Minute},
+		{"sender 5m slow, reader 5m fast, read 30m before expires_at", -protocol.PassSkew, protocol.PassSkew, 30 * time.Minute},
+		{"sender 5m slow, reader 5m fast, read a minute before expires_at", -protocol.PassSkew, protocol.PassSkew, time.Minute},
+		{"sender 5m fast, reader 5m slow, read a minute before expires_at", protocol.PassSkew, -protocol.PassSkew, time.Minute},
 		{"control: both right", 0, 0, time.Minute},
 	} {
 		t.Run(c.name, func(t *testing.T) {
