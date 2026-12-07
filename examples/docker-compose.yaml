@@ -13,7 +13,7 @@ services:
     depends_on: [dromas-server]
 
   dromas-server:
-    image: ghcr.io/dromas-dev/dromas-server:0.6.10@sha256:d6743d06c06e2fa62ffb8756ba0c8c2d49d97771835c276e17554ec1e866a6aa
+    image: ghcr.io/dromas-dev/dromas-server:0.6.13@sha256:d01ed7e5ecf4316506bec805975173ea85a0c75e6bbf4e6889a0572e658cd443
     restart: unless-stopped
     environment:
       PGHOST: postgres
@@ -35,7 +35,7 @@ services:
   # Brings the schema up to date as its owner, then exits, before
   # dromas-server starts as dromas_app, which owns nothing.
   dromas-migrate:
-    image: ghcr.io/dromas-dev/dromas-server:0.6.10@sha256:d6743d06c06e2fa62ffb8756ba0c8c2d49d97771835c276e17554ec1e866a6aa
+    image: ghcr.io/dromas-dev/dromas-server:0.6.13@sha256:d01ed7e5ecf4316506bec805975173ea85a0c75e6bbf4e6889a0572e658cd443
     entrypoint: ["/dromas-server", "migrate"]
     environment:
       PGHOST: postgres
