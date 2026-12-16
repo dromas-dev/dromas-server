@@ -36,9 +36,9 @@ CREATE TABLE mailboxes (
 	account text COLLATE "C" REFERENCES accounts (id) DEFERRABLE INITIALLY DEFERRED,
 	expires_at timestamptz NOT NULL,
 	rev bigint NOT NULL CHECK (rev >= 1)
--- A record its identity signs, of under 8 kB, stays in its row, so a read
--- takes no out-of-line fetch; one under a certificate, with a second
--- signature and the certificate, keeps its largest columns out of line.
+-- A record's largest columns, its signatures and its certificate, are
+-- stored out of line; its identity and its statement stay in its row, so
+-- a renewal, which writes the others anew, is sent whole by the feed.
 ) WITH (toast_tuple_target = 8160);
 CREATE INDEX mailboxes_account ON mailboxes (account) WHERE account IS NOT NULL;
 CREATE INDEX mailboxes_expires_at ON mailboxes (expires_at);
