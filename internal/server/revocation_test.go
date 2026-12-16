@@ -63,13 +63,9 @@ func TestRevocation(t *testing.T) {
 
 	// What is not a revocation of A, each of it well signed by someone.
 	docA, docB := a.Identity().Document(), b.Identity().Document()
-	sign := func(by *client.Mailbox, of protocol.Address, namespace string) []byte {
+	sign := func(by *signer, of protocol.Address) []byte {
 		t.Helper()
-		sig, err := protocol.Sign(worker(t, by), protocol.RevocationStatement(of), namespace)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return sig
+		return by.sign(t, protocol.RevocationStatement(of))
 	}
 	ofB := record(t, b)
 	recJSON, _ := json.Marshal(rec)
@@ -77,11 +73,11 @@ func TestRevocation(t *testing.T) {
 		body any
 		code protocol.Code
 	}{
-		"a working key of A, under A's certificate": {protocol.Revocations{Identity: docA, Revocation: sign(a, a.Address(), protocol.RevokeNamespace(a.Address()))}, protocol.CodeInvalidRevocation},
+		"a working key of A, under A's certificate": {protocol.Revocations{Identity: docA, Revocation: sign(worker(t, a), a.Address())}, protocol.CodeInvalidRevocation},
 		"B's revocation, with A's document":         {protocol.Revocations{Identity: docA, Revocation: ofB.Revocation}, protocol.CodeInvalidRevocation},
-		"a working key of A, as a prekey statement": {protocol.Revocations{Identity: docA, Revocation: sign(a, a.Address(), protocol.PrekeyNamespace(a.Address()))}, protocol.CodeInvalidRevocation},
+		"A's identity, over B's statement":          {protocol.Revocations{Identity: docA, Revocation: sign(identityOf(t, a), b.Address())}, protocol.CodeInvalidRevocation},
 		"not a signature":                           {protocol.Revocations{Identity: docA, Revocation: []byte("revoke it")}, protocol.CodeInvalidRevocation},
-		"A's own, over the bound":                   {protocol.Revocations{Identity: docA, Revocation: append(append([]byte{}, rec.Revocation...), bytes.Repeat([]byte{'.'}, protocol.MaxSignature+1-len(rec.Revocation))...)}, protocol.CodeInvalidRevocation},
+		"A's own, a byte more":                      {protocol.Revocations{Identity: docA, Revocation: append(bytes.Clone(rec.Revocation), 0)}, protocol.CodeInvalidRevocation},
 		"B's document":                              {protocol.Revocations{Identity: docB, Revocation: rec.Revocation}, protocol.CodeIdentityMismatch},
 		"B's whole record":                          {ofB, protocol.CodeIdentityMismatch},
 		"no signature":                              {[]byte(`{"identity":"` + string(mustJSONBytes(t, docA)) + `"}`), protocol.CodeInvalidRequest},
@@ -105,7 +101,7 @@ func TestRevocation(t *testing.T) {
 		t.Errorf("a record whose type is empty: %d %s", other.status, other.body)
 	}
 	// A pass does not revoke, nor does it help: the signature is the authority.
-	e.want(e.do("PUT", path, protocol.Revocations{Identity: docA, Revocation: sign(a, a.Address(), protocol.RevokeNamespace(a.Address()))}, passA), 400, protocol.CodeInvalidRevocation)
+	e.want(e.do("PUT", path, protocol.Revocations{Identity: docA, Revocation: sign(worker(t, a), a.Address())}, passA), 400, protocol.CodeInvalidRevocation)
 	e.want(e.do("PUT", revocationPath(protocol.Address{1}), rec, ""), 400, protocol.CodeIdentityMismatch)
 	// After all of that the mailbox is as it was.
 	unrevoked = e.do("GET", read, nil, "")
@@ -233,7 +229,7 @@ func TestARevocationIsKeptWithNoMailbox(t *testing.T) {
 	// The address revoked with no mailbox: the read is 410 with the record, and
 	// a registration of it is too.
 	q := e.raw()
-	rev, err := protocol.SignRevocation(q.signer, q.id.Address())
+	rev, err := protocol.SignRevocation(q.signer.key, q.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +283,7 @@ func TestARevocationRecordWithAMemberThisServerDoesNotKnowIsKept(t *testing.T) {
 
 	// A revocation of the address: kept.
 	q := e.raw()
-	rev, err := protocol.SignRevocation(q.signer, q.id.Address())
+	rev, err := protocol.SignRevocation(q.signer.key, q.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +341,7 @@ func TestARevokedMailboxIsReadAsItsRecord(t *testing.T) {
 		"revoked with its certificates revoked": {withCerts, certs, 5},
 	} {
 		var err error
-		if c.put.Revocation, err = protocol.SignRevocation(c.mailbox.signer, c.mailbox.id.Address()); err != nil {
+		if c.put.Revocation, err = protocol.SignRevocation(c.mailbox.signer.key, c.mailbox.id.Address()); err != nil {
 			t.Fatal(err)
 		}
 		e.want(e.do("PUT", c.mailbox.path("/revocation"), c.put, ""), 201, "")
@@ -388,7 +384,7 @@ func TestTheRevocationsOfAnyAddressAreServed(t *testing.T) {
 	put := ended.certs(1)
 	e.want(e.do("PUT", ended.path("/revocation"), put, ""), 200, "")
 	var err error
-	if put.Revocation, err = protocol.SignRevocation(ended.signer, ended.id.Address()); err != nil {
+	if put.Revocation, err = protocol.SignRevocation(ended.signer.key, ended.id.Address()); err != nil {
 		t.Fatal(err)
 	}
 	e.want(e.do("PUT", ended.path("/revocation"), put, ""), 201, "")
@@ -708,7 +704,7 @@ func TestARevocationComesWithTheCertificatesHeld(t *testing.T) {
 	both := r.certs(7)
 	e.want(e.do("PUT", path, both, ""), 200, "")
 	var err error
-	if both.Revocation, err = protocol.SignRevocation(r.signer, r.id.Address()); err != nil {
+	if both.Revocation, err = protocol.SignRevocation(r.signer.key, r.id.Address()); err != nil {
 		t.Fatal(err)
 	}
 	junk := both
@@ -776,7 +772,7 @@ func TestARevocationOfTheAddressIsReadBeforeWhatIsBesideIt(t *testing.T) {
 			if c.heldThrough > 0 {
 				e.want(e.do("PUT", path, r.certs(c.heldThrough), ""), 200, "")
 			}
-			rev, err := protocol.SignRevocation(r.signer, r.id.Address())
+			rev, err := protocol.SignRevocation(r.signer.key, r.id.Address())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -811,7 +807,7 @@ func TestARevocationOfTheAddressIsReadBeforeWhatIsBesideIt(t *testing.T) {
 	// revocation record at all (api/openapi.yaml), whatever else it carries.
 	e := newEnv(t, relaxed())
 	r := e.raw().register(protocol.MaxPrekeyLifetime)
-	rev, err := protocol.SignRevocation(r.signer, r.id.Address())
+	rev, err := protocol.SignRevocation(r.signer.key, r.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}

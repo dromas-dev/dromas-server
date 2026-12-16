@@ -27,8 +27,12 @@ import (
 func recordRow(b *Mailbox) row {
 	r := row{
 		"addr": bytes.Clone(b.Addr[:]), "identity": b.Identity, "created": msTime(b.Created),
-		"statement": b.Statement, "statement_sig": b.Signature, "rank": numeric(b.Rank), "signer": bytes.Clone(b.Signer[:]),
-		"senders": sendersColumn(b), "acl": nil, "account": nil, "expires_at": expiresColumn(b), "rev": toInt(b.Rev),
+		"statement": b.Statement, "statement_sig": b.Signature, "certificate": nil, "certificate_sig": nil,
+		"rank": numeric(b.Rank), "signer": bytes.Clone(b.Signer[:]),
+		"acl": nil, "account": nil, "expires_at": expiresColumn(b), "rev": toInt(b.Rev),
+	}
+	if c := optionalColumn(b.Certificate); c != nil {
+		r["certificate"], r["certificate_sig"] = c, optionalColumn(b.CertificateSig)
 	}
 	if acl := aclColumn(b); acl != nil {
 		r["acl"] = json.RawMessage(acl)
@@ -285,7 +289,7 @@ func TestTwoProcesses(t *testing.T) {
 	if r := e2.do(http.MethodGet, "/v1/"+b.Address().String()+"/messages", nil, tok()); r.status != http.StatusOK {
 		t.Fatalf("the new pass on the other process: %d %s", r.status, r.body)
 	}
-	if r := e2.do(http.MethodGet, "/v1/"+b.Address().String()+"/messages", nil, e2.passFor(signer(t, b), b.Address(), e2.name())); r.status != http.StatusOK {
+	if r := e2.do(http.MethodGet, "/v1/"+b.Address().String()+"/messages", nil, e2.passFor(identityOf(t, b), b.Address(), e2.name())); r.status != http.StatusOK {
 		t.Fatalf("the identity's pass on the other process: %d %s", r.status, r.body)
 	}
 }

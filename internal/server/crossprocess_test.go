@@ -236,7 +236,7 @@ func TestAProcessBehindStoresNothingForAnAddressRevokedElsewhere(t *testing.T) {
 	from, to := a.raw().register(protocol.MaxPrekeyLifetime), a.raw().register(protocol.MaxPrekeyLifetime)
 	a.want(x.onB("POST", to.path("/messages"), to.sealed(1, sealFor(t, to, 1)), from.pass(1)), http.StatusCreated, "")
 	fed(t, x.follower)
-	sig, err := protocol.Sign(to.signer, protocol.RevocationStatement(to.id.Address()), protocol.RevokeNamespace(to.id.Address()))
+	sig, err := protocol.Sign(to.signer.key, protocol.RevocationStatement(to.id.Address()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestAProcessBehindAnswersAMailboxRevokedElsewhereAsRevoked(t *testing.T) {
 				id = sha256.Sum256(ct)
 			}
 			path := to.path("/messages/" + hexID(id))
-			sig, err := protocol.Sign(to.signer, protocol.RevocationStatement(to.id.Address()), protocol.RevokeNamespace(to.id.Address()))
+			sig, err := protocol.Sign(to.signer.key, protocol.RevocationStatement(to.id.Address()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -321,7 +321,7 @@ func TestAProcessBehindAnswersNoDuplicateOfASenderEndedElsewhere(t *testing.T) {
 	a.want(x.onB("POST", to.path("/messages"), again, from.pass(2)), http.StatusConflict, protocol.CodeConcurrentModification)
 	a.wantNotCurrent(x.onB("POST", to.path("/messages"), again, from.pass(2)), 3)
 	a.want(x.onB("POST", to.path("/messages"), again, from.pass(3)), http.StatusOK, "") // the sender's current pass: its receipt
-	sig, err := protocol.Sign(from.signer, protocol.RevocationStatement(from.id.Address()), protocol.RevokeNamespace(from.id.Address()))
+	sig, err := protocol.Sign(from.signer.key, protocol.RevocationStatement(from.id.Address()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +475,7 @@ func TestAProcessBehindStoresNothingByASenderEndedElsewhere(t *testing.T) {
 	a.want(a.do("PUT", from.path("/prekey"), from.upload(3), from.pass(3)), http.StatusOK, "")
 	a.want(x.onB("POST", to.path("/messages"), to.sealed(1, sealFor(t, to, 1)), from.pass(2)), http.StatusConflict, protocol.CodeConcurrentModification)
 	a.wantNotCurrent(x.onB("POST", to.path("/messages"), to.sealed(1, sealFor(t, to, 1)), from.pass(2)), 3)
-	sig, err := protocol.Sign(from.signer, protocol.RevocationStatement(from.id.Address()), protocol.RevokeNamespace(from.id.Address()))
+	sig, err := protocol.Sign(from.signer.key, protocol.RevocationStatement(from.id.Address()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +499,7 @@ func TestAProcessBehindRegistersNoAddressRevokedElsewhere(t *testing.T) {
 	r.prekey(1, a.clock.Now().Add(protocol.MaxPrekeyLifetime), nil)
 	a.want(x.onB("GET", r.path(""), nil, ""), http.StatusNotFound, protocol.CodeMailboxNotFound)
 	x.hold(true)
-	sig, err := protocol.Sign(r.signer, protocol.RevocationStatement(r.id.Address()), protocol.RevokeNamespace(r.id.Address()))
+	sig, err := protocol.Sign(r.signer.key, protocol.RevocationStatement(r.id.Address()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +561,7 @@ func TestARevocationCommittedDuringASendsWriteLeavesARowNeverServed(t *testing.T
 			t.Fatal("the send's write never waited on the row held")
 		}
 	}
-	sig, err := protocol.Sign(to.signer, protocol.RevocationStatement(addr), protocol.RevokeNamespace(addr))
+	sig, err := protocol.Sign(to.signer.key, protocol.RevocationStatement(addr))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -51,7 +51,7 @@ func TestEvery410CarriesTheRecord(t *testing.T) {
 	e := newEnv(t, relaxed(), func(c *Config) { hook.Store, c.Store = c.Store, hook })
 	until := e.clock.Now().Add(protocol.MaxPrekeyLifetime)
 	revocation := func(b *raw) protocol.Revocations {
-		sig, err := protocol.SignRevocation(b.signer, b.id.Address())
+		sig, err := protocol.SignRevocation(b.signer.key, b.id.Address())
 		if err != nil {
 			t.Fatal(err)
 		}

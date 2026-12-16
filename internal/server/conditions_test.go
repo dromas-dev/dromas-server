@@ -277,7 +277,7 @@ func TestAPreconditionIsIgnoredWhereTheAnswerWouldBeARefusal(t *testing.T) {
 	nobody := e.raw()
 	nobody.prekey(1, e.clock.Now().Add(protocol.MaxPrekeyLifetime), nil)
 	gone := e.raw().register(protocol.MaxPrekeyLifetime)
-	rev, err := protocol.SignRevocation(gone.signer, gone.id.Address())
+	rev, err := protocol.SignRevocation(gone.signer.key, gone.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}
