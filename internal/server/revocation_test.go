@@ -577,6 +577,10 @@ func TestARevocationRetriedAfterAFailedDeleteDeletes(t *testing.T) {
 	if r := e.do("PUT", path, rec, ""); r.status < 500 {
 		t.Fatalf("a revocation whose delete failed was answered %d: %s", r.status, r.body)
 	}
+	// The revocation's echo forgets the address, and a retry deletes only
+	// what memory holds (deleteHeld): it is loaded again once the echo has
+	// come, as the process that holds it would be.
+	steady(t, e.store, a.Address())
 	if stored, err := e.store.Mailbox(ctx, a.Address()); err != nil || stored.State != Revoked {
 		t.Fatalf("after a revocation whose delete failed the mailbox is %+v, %v", stored, err)
 	}
