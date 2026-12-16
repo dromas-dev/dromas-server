@@ -43,7 +43,6 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -97,7 +96,6 @@ func serve(args []string) error {
 	sweepEvery := fs.Duration("sweep-interval", 10*time.Minute, "how often the rows past their expiry are deleted, one process at a time, and each hour of bodies under --data-dir past the message TTL removed (0: never)")
 	sweepGrace := fs.Duration("sweep-grace", time.Hour, "how long past its expiry, by the database's clock, a row is kept before the sweep deletes it")
 	names := fs.String("names", "", "comma-separated names clients call this server by: the host of its URL, lowercase, with a port only when that is neither 80 nor 443; a pass is taken only for one of them")
-	idTypes := fs.String("identity-types", strings.Join(protocol.IdentityTypes(), ","), "comma-separated identity key types a mailbox may register with, of those this build verifies; "+protocol.IdentityEd25519+" is always one of them")
 	region := fs.String("region", "us-east-1", "the AWS region of --bucket")
 	mailboxCache := fs.Int("mailbox-cache", server.DefaultMailboxCache, "mailbox records held in memory, for sends and reads of a mailbox")
 	dbConns := fs.Int("db-max-conns", 0, "the most connections to the database this process's pool holds for its calls; the feed's three are beside them (0: pgxpool's default, the greater of 4 and the number of CPUs)")
@@ -162,18 +160,6 @@ func serve(args []string) error {
 	}
 	if cfg.Shard.N > 1 {
 		logger.Printf("shard %s: answering only for its mailboxes", cfg.Shard)
-	}
-	for _, t := range strings.Split(*idTypes, ",") {
-		if t = strings.TrimSpace(t); t == "" {
-			continue
-		}
-		if !slices.Contains(protocol.IdentityTypes(), t) {
-			return fmt.Errorf("--identity-types: %q is not a key type this build verifies: %s", t, strings.Join(protocol.IdentityTypes(), ", "))
-		}
-		cfg.IdentityTypes = append(cfg.IdentityTypes, t)
-	}
-	if !slices.Contains(cfg.IdentityTypes, protocol.IdentityEd25519) {
-		return fmt.Errorf("--identity-types: %s must be one of them: it is the type every client makes and verifies", protocol.IdentityEd25519)
 	}
 	for _, c := range strings.Split(*proxies, ",") {
 		if c = strings.TrimSpace(c); c == "" {

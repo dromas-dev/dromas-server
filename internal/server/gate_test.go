@@ -2,12 +2,9 @@ package server
 
 import (
 	"bytes"
-	"crypto/elliptic"
 	"encoding/base64"
-	"encoding/binary"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +18,6 @@ import (
 
 	"github.com/dromas-dev/dromas-client/api/apitest"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // recorded is a request body that records whether anything read it.
@@ -72,17 +68,16 @@ func moved(before, after map[string]float64) map[string]float64 {
 
 var passSignature = regexp.MustCompile(`signature="([^"]*)"`)
 
-// respelled is pass with a space put in its signature's armor, after the
-// BEGIN line: a value no process has checked, which is no pass of the
-// mailbox's.
+// respelled is pass with a bit of its signature flipped: a value no process
+// has checked, which is no pass of the mailbox's.
 func respelled(t *testing.T, pass string) string {
 	t.Helper()
-	armored, err := base64.StdEncoding.DecodeString(passSignature.FindStringSubmatch(pass)[1])
+	sig, err := base64.StdEncoding.DecodeString(passSignature.FindStringSubmatch(pass)[1])
 	if err != nil {
 		t.Fatal(err)
 	}
-	spaced := strings.Replace(string(armored), "-----\n", "-----\n ", 1)
-	return passSignature.ReplaceAllLiteralString(pass, `signature="`+base64.StdEncoding.EncodeToString([]byte(spaced))+`"`)
+	sig[len(sig)/2] ^= 1
+	return passSignature.ReplaceAllLiteralString(pass, `signature="`+base64.StdEncoding.EncodeToString(sig)+`"`)
 }
 
 // Every request is counted before anything is done for it: every handler is
@@ -142,7 +137,7 @@ func TestEveryRequestIsCountedBeforeAnythingIsDone(t *testing.T) {
 	senderPass := sender.pass(1)
 	e.want(call(fresh(), "POST", other.path("/messages"), nil, senderPass), http.StatusBadRequest, protocol.CodeInvalidRequest)
 	revoked, revokedPass := checked()
-	rev, err := protocol.SignRevocation(revoked.signer, revoked.id.Address())
+	rev, err := protocol.SignRevocation(revoked.signer.key, revoked.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +314,7 @@ func TestANewPassSpendsItsAddresssFloodBudget(t *testing.T) {
 	const ip = "198.51.100.7"
 	answered, refused := 0, 0
 	for i := range 150 {
-		auth, _, err := protocol.NewPass(w, b.Address(), e.name(), e.clock.Now().Add(time.Duration(i+1)*time.Second))
+		auth, _, err := protocol.NewPass(w.key, b.Address(), w.rank(), e.name(), e.clock.Now().Add(time.Duration(i+1)*time.Second))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -364,137 +359,73 @@ func TestANewPassSpendsItsAddresssFloodBudget(t *testing.T) {
 	e.limited(call(other, "GET", "/v1/"+c.Address().String()+"/messages", nil, first), protocol.QuotaRequests)
 }
 
-// A pass's signature has one form (PROTOCOL.md §3.2): a pass written in any
-// other, a space or a CR in its armor, text after its END line, its base64 on
-// one line, SSHSIG version 0, a NUL after its namespace or a byte in its
-// reserved field, is no pass of the mailbox's, however OpenSSH reads it; a
-// signature that differs in a bit is refused too. An ECDSA signature's other
-// s, n − s, a P-256 key's or a security key's, is a signature ECDSA takes, and the same pass to the server:
-// remembered by protocol.Pass.Authorization, which writes s low, it is
-// answered from memory, with no second check of its signature.
-func TestAPassHasOneFormAndBothValuesOfS(t *testing.T) {
+// A pass's signature is exactly protocol.SignatureSize bytes of standard
+// base64 (PROTOCOL.md §3.2, §8): one a byte longer or shorter, or a bit
+// flipped, is no pass of the mailbox's. The same pass written in another form
+// a server reads, its scheme in capitals or its parameters in another order,
+// is answered from memory, with no second check of its signature. ML-DSA is
+// strongly unforgeable, so a second signature of the same pass statement is
+// another pass, and is checked.
+func TestAPassHasOneSignature(t *testing.T) {
 	t.Parallel()
 	e, m, _ := metered(t, relaxed())
 	checked := m.passes.WithLabelValues("checked", "")
 	b := e.mailbox()
-	poll := func(a protocol.Address, auth string) reply {
-		return e.do("GET", "/v1/"+a.String()+"/messages", nil, auth)
+	poll := func(auth string) reply {
+		return e.do("GET", "/v1/"+b.Address().String()+"/messages", nil, auth)
 	}
 	e.clock.Add(time.Second) // not the pass the registration showed
 	pass := e.pass(b)
-	e.want(poll(b.Address(), pass), http.StatusOK, "")
-	armored, err := base64.StdEncoding.DecodeString(passSignature.FindStringSubmatch(pass)[1])
+	e.want(poll(pass), http.StatusOK, "")
+	sig, err := base64.StdEncoding.DecodeString(passSignature.FindStringSubmatch(pass)[1])
 	if err != nil {
 		t.Fatal(err)
 	}
-	blob, err := protocol.Dearmor(armored)
-	if err != nil {
-		t.Fatal(err)
+	with := func(sig []byte) string {
+		return passSignature.ReplaceAllLiteralString(pass, `signature="`+base64.StdEncoding.EncodeToString(sig)+`"`)
 	}
-	// rewrite is blob with version v, a NUL after its namespace when nul,
-	// and reserved in its reserved field, armored as ssh-keygen does.
-	rewrite := func(v uint32, nul bool, reserved []byte) []byte {
-		rest := blob[10:]
-		str := func() []byte {
-			n := binary.BigEndian.Uint32(rest)
-			s := rest[4 : 4+n]
-			rest = rest[4+n:]
-			return s
-		}
-		key, ns := str(), str()
-		_ = str()
-		hash, sig := str(), str()
-		if nul {
-			ns = append(append([]byte{}, ns...), 0)
-		}
-		out := binary.BigEndian.AppendUint32([]byte("SSHSIG"), v)
-		for _, s := range [][]byte{key, ns, reserved, hash, sig} {
-			out = binary.BigEndian.AppendUint32(out, uint32(len(s))) //nolint:gosec // a test's own signature
-			out = append(out, s...)
-		}
-		return protocol.Armor(out)
-	}
-	with := func(pass string, a []byte) string {
-		return passSignature.ReplaceAllLiteralString(pass, `signature="`+base64.StdEncoding.EncodeToString(a)+`"`)
-	}
-	forms := map[string][]byte{
-		"CRLF after the BEGIN line":    bytes.Replace(armored, []byte("-----\n"), []byte("-----\r\n"), 1),
-		"text after the END line":      append(append([]byte{}, armored...), "anything"...),
-		"a tab inside the base64":      bytes.Replace(armored, []byte("-----\n"), []byte("-----\n\t"), 1),
-		"a space inside the base64":    bytes.Replace(armored, []byte("-----\n"), []byte("-----\n "), 1),
-		"a NUL before the END line":    bytes.Replace(armored, []byte("\n-----END"), []byte("\x00\n-----END"), 1),
-		"the base64 on one line":       []byte("-----BEGIN SSH SIGNATURE-----\n" + base64.StdEncoding.EncodeToString(blob) + "\n-----END SSH SIGNATURE-----\n"),
-		"SSHSIG version 0":             rewrite(0, false, nil),
-		"a NUL ending the namespace":   rewrite(1, true, nil),
-		"a byte in the reserved field": rewrite(1, false, []byte{'x'}),
-	}
-	flipped := append([]byte{}, blob...)
+	flipped := bytes.Clone(sig)
 	flipped[len(flipped)-1] ^= 1
-	forms["a bit flipped in the signature"] = protocol.Armor(flipped)
-	for name, a := range forms {
-		if r := poll(b.Address(), with(pass, a)); r.status != http.StatusUnauthorized || r.code() != protocol.CodeInvalidPass {
+	for name, auth := range map[string]string{
+		"a byte more":       with(append(bytes.Clone(sig), 0)),
+		"a byte fewer":      with(sig[:len(sig)-1]),
+		"a bit flipped":     with(flipped),
+		"no padding":        strings.TrimRight(pass[:len(pass)-1], "=") + `"`,
+		"a space in base64": strings.Replace(pass, `signature="`, `signature=" `, 1),
+	} {
+		if r := poll(auth); r.status != http.StatusUnauthorized || r.code() != protocol.CodeInvalidPass {
 			t.Errorf("%s: %d %s, want 401 invalid_pass", name, r.status, r.body)
 		}
 	}
-
-	// An ECDSA identity's pass with its other s, a P-256 key's or a security
-	// key's: one pass, from memory.
-	for _, typ := range []string{protocol.IdentityP256, protocol.IdentitySKP256} {
-		p := e.rawOf(typ).register(protocol.MaxPrekeyLifetime)
-		first := p.pass(1)
-		e.want(poll(p.id.Address(), first), http.StatusOK, "")
-		before := testutil.ToFloat64(checked)
-		other := with(first, otherS(t, first))
-		if other == first {
-			t.Fatalf("%s: the other s wrote the same pass", typ)
-		}
-		e.want(poll(p.id.Address(), other), http.StatusOK, "")
+	before := testutil.ToFloat64(checked)
+	p, err := protocol.ParsePass(pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := strings.SplitN(strings.TrimPrefix(p.Authorization(), protocol.PassScheme+" "), ", ", 4)
+	for name, auth := range map[string]string{
+		"the scheme in capitals":    strings.Replace(pass, protocol.PassScheme, "DROMAS-PASS", 1),
+		"the parameters reversed":   protocol.PassScheme + " " + params[3] + ", " + params[2] + ", " + params[1] + ", " + params[0],
+		"the parameters as tokens":  strings.NewReplacer(`address="`, "address=", `", rank="`, ", rank=", `", not_after`, ", not_after").Replace(pass),
+		"the one form, as it was":   pass,
+		"a comma and a space first": protocol.PassScheme + " , " + strings.TrimPrefix(pass, protocol.PassScheme+" "),
+	} {
+		e.want(poll(auth), http.StatusOK, "")
 		if n := testutil.ToFloat64(checked) - before; n != 0 {
-			t.Errorf("a %s pass with its other s: checked %v times more, want none", typ, n)
-		}
-		if a, err := protocol.ParsePass(first); err != nil {
-			t.Fatal(err)
-		} else if o, err := protocol.ParsePass(other); err != nil || o.Authorization() != a.Authorization() {
-			t.Errorf("a %s pass and the same pass with its other s are two in memory: %v", typ, err)
+			t.Errorf("%s: checked %v times more, want none", name, n)
 		}
 	}
-}
-
-// otherS is the armored signature of an ECDSA pass with (r, n − s) in place
-// of its (r, s): the other signature ECDSA takes of the same message. A
-// security key's flags and counter stay as they were.
-func otherS(t *testing.T, pass string) []byte {
-	t.Helper()
-	armored, err := base64.StdEncoding.DecodeString(passSignature.FindStringSubmatch(pass)[1])
+	// A second signature of the same statement, at the same clock.
+	w := worker(t, b)
+	again, _, err := protocol.NewPass(w.key, b.Address(), w.rank(), e.name(), e.clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	blob, err := protocol.Dearmor(armored)
-	if err != nil {
-		t.Fatal(err)
+	if again == pass {
+		t.Fatal("two signatures of one pass statement are the same bytes: the signer is not hedged")
 	}
-	var sig struct {
-		Magic     [6]byte
-		Version   uint32
-		Key       []byte
-		Namespace string
-		Reserved  []byte
-		Hash      string
-		Signature []byte
+	e.want(poll(again), http.StatusOK, "")
+	if n := testutil.ToFloat64(checked) - before; n != 1 {
+		t.Errorf("a second signature of the same pass: checked %v times more, want 1", n)
 	}
-	if err := ssh.Unmarshal(blob, &sig); err != nil {
-		t.Fatal(err)
-	}
-	var s ssh.Signature
-	if err := ssh.Unmarshal(sig.Signature, &s); err != nil {
-		t.Fatal(err)
-	}
-	var rs struct{ R, S *big.Int }
-	if err := ssh.Unmarshal(s.Blob, &rs); err != nil {
-		t.Fatal(err)
-	}
-	rs.S = new(big.Int).Sub(elliptic.P256().Params().N, rs.S)
-	s.Blob = ssh.Marshal(rs)
-	sig.Signature = ssh.Marshal(s)
-	return protocol.Armor(ssh.Marshal(sig))
 }

@@ -499,7 +499,7 @@ func TestAPacedBodysDeadlineEndsWithTheBody(t *testing.T) {
 	l := pacedLimits()
 	e := newEnv(t, l, func(c *Config) { c.Store = slowStore{Store: c.Store, hold: 3 * time.Second} })
 	r := e.raw().register(protocol.MaxPrekeyLifetime)
-	rev, err := protocol.SignRevocation(r.signer, r.id.Address())
+	rev, err := protocol.SignRevocation(r.signer.key, r.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}

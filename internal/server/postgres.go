@@ -546,29 +546,18 @@ func (r row) size(name string) (int, error) {
 	return int(n), nil
 }
 
-// strings reads a text[].
-func (r row) strings(name string) ([]string, error) {
-	switch v := r[name].(type) {
-	case []string:
-		return v, nil
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, e := range v {
-			s, ok := e.(string)
-			if !ok {
-				return nil, fmt.Errorf("row: an element of %s is not text", name)
-			}
-			out = append(out, s)
-		}
-		return out, nil
+// optional reads a bytea that may be NULL: nil for NULL.
+func (r row) optional(name string) ([]byte, error) {
+	if has, err := r.has(name); err != nil || !has {
+		return nil, err
 	}
-	return nil, fmt.Errorf("row: %s is missing or not a text array", name)
+	return r.bytes(name)
 }
 
 // The mailbox record.
 
 // mailboxCols are a mailbox record's columns, as ReadAddress reads them.
-const mailboxCols = "m.addr, m.identity, m.created, m.statement, m.statement_sig, m.rank, m.signer, m.senders, m.acl, m.account, m.expires_at, m.rev"
+const mailboxCols = "m.addr, m.identity, m.created, m.statement, m.statement_sig, m.certificate, m.certificate_sig, m.rank, m.signer, m.acl, m.account, m.expires_at, m.rev"
 
 func aclColumn(b *Mailbox) []byte {
 	if b.ACL == nil {
@@ -583,11 +572,13 @@ func aclColumn(b *Mailbox) []byte {
 
 func expiresColumn(b *Mailbox) time.Time { return msTime(b.Expires) }
 
-func sendersColumn(b *Mailbox) []string {
-	if b.SenderKeyTypes == nil {
-		return []string{}
+// optionalColumn is a bytea column that is NULL where v is empty: a record's
+// certificate and its signature, where the identity signs.
+func optionalColumn(v []byte) []byte {
+	if len(v) == 0 {
+		return nil
 	}
-	return b.SenderKeyTypes
+	return v
 }
 
 func accountColumn(b *Mailbox) *string {
@@ -605,9 +596,16 @@ func decodeStanding(r row) (Standing, uint64, error) {
 	if err != nil {
 		return Standing{}, 0, err
 	}
-	key, err := identityWire(doc)
-	if err != nil {
+	if _, err := protocol.ParseIdentity(doc); err != nil {
 		return Standing{}, 0, fmt.Errorf("row: the stored identity: %w", err)
+	}
+	cert, err := r.optional("certificate")
+	if err != nil {
+		return Standing{}, 0, err
+	}
+	certSig, err := r.optional("certificate_sig")
+	if err != nil {
+		return Standing{}, 0, err
 	}
 	signer, err := r.hash("signer")
 	if err != nil {
@@ -621,7 +619,7 @@ func decodeStanding(r row) (Standing, uint64, error) {
 	if err != nil {
 		return Standing{}, 0, err
 	}
-	st := Standing{State: Active, Key: key, Signer: signer, Rank: rank}
+	st := Standing{State: Active, Identity: string(doc), Signer: signer, Rank: rank, Cert: string(cert), CertSig: string(certSig)}
 	inAccount, err := r.has("account")
 	if err != nil {
 		return Standing{}, 0, err
@@ -696,11 +694,11 @@ func decodeMailbox(r row) (*Mailbox, error) {
 	if b.Prekey, err = protocol.ParsePrekey(b.Statement); err != nil {
 		return nil, fmt.Errorf("row: the stored prekey: %w", err)
 	}
-	if b.SenderKeyTypes, err = r.strings("senders"); err != nil {
+	if b.Certificate, err = r.optional("certificate"); err != nil {
 		return nil, err
 	}
-	if len(b.SenderKeyTypes) == 0 {
-		b.SenderKeyTypes = nil
+	if b.CertificateSig, err = r.optional("certificate_sig"); err != nil {
+		return nil, err
 	}
 	return b, nil
 }
@@ -795,9 +793,10 @@ func (s *pgBackend) CreateMailbox(ctx context.Context, b *Mailbox) error {
 		if revoked {
 			return ErrStale // a revocation the registration's checks did not read
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO mailboxes (addr, identity, created, statement, statement_sig, rank, signer, senders, acl, account, expires_at, rev)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (addr) DO NOTHING`,
-			b.Addr[:], b.Identity, msTime(b.Created), b.Statement, b.Signature, numeric(b.Rank), b.Signer[:], sendersColumn(b), aclColumn(b), accountColumn(b), expiresColumn(b), toInt(b.Rev))
+		tag, err := tx.Exec(ctx, `INSERT INTO mailboxes (addr, identity, created, statement, statement_sig, certificate, certificate_sig, rank, signer, acl, account, expires_at, rev)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (addr) DO NOTHING`,
+			b.Addr[:], b.Identity, msTime(b.Created), b.Statement, b.Signature, optionalColumn(b.Certificate), optionalColumn(b.CertificateSig),
+			numeric(b.Rank), b.Signer[:], aclColumn(b), accountColumn(b), expiresColumn(b), toInt(b.Rev))
 		if err != nil {
 			return err
 		}
@@ -853,11 +852,12 @@ func (s *pgBackend) UpdateMailbox(ctx context.Context, b *Mailbox) error {
 	if err := b.writable(); err != nil {
 		return refused(err)
 	}
-	held, hargs := passHeld(ctx, 11)
-	n, err := s.exec(ctx, `UPDATE mailboxes SET statement = $2, statement_sig = $3, rank = $4, signer = $5, senders = $6,
-		acl = COALESCE($7, acl), expires_at = $8, rev = rev + 1
-		WHERE addr = $1 AND created = $9 AND rev = $10 AND `+held,
-		append([]any{b.Addr[:], b.Statement, b.Signature, numeric(b.Rank), b.Signer[:], sendersColumn(b), aclColumn(b), expiresColumn(b), msTime(b.Created), toInt(b.Rev)}, hargs...)...)
+	held, hargs := passHeld(ctx, 12)
+	n, err := s.exec(ctx, `UPDATE mailboxes SET statement = $2, statement_sig = $3, certificate = $4, certificate_sig = $5, rank = $6, signer = $7,
+		acl = COALESCE($8, acl), expires_at = $9, rev = rev + 1
+		WHERE addr = $1 AND created = $10 AND rev = $11 AND `+held,
+		append([]any{b.Addr[:], b.Statement, b.Signature, optionalColumn(b.Certificate), optionalColumn(b.CertificateSig),
+			numeric(b.Rank), b.Signer[:], aclColumn(b), expiresColumn(b), msTime(b.Created), toInt(b.Rev)}, hargs...)...)
 	if err != nil {
 		return err
 	}

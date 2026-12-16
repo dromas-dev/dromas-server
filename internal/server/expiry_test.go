@@ -26,7 +26,7 @@ func (e *env) stands(a protocol.Address) (*Mailbox, *protocol.Certificate) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	_, signer, err := protocol.VerifyPrekeyRecord(id, b.Statement, b.Signature)
+	_, signer, err := protocol.VerifyPrekeyRecord(id, b.Statement, b.Signature, b.Certificate, b.CertificateSig)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -132,6 +132,10 @@ func TestALateImageOfADeletedRecordBringsNothingBack(t *testing.T) {
 	r := e.raw().register(protocol.MaxPrekeyLifetime)
 	a := r.id.Address()
 	e.want(e.do("PUT", r.path("/revocation"), r.certs(1), ""), 200, "")
+	// The revocation's echo leaves the record's out-of-line columns
+	// unchanged, and memory forgets the address: it is loaded again once the
+	// echo has come, before the renewal it would otherwise land after.
+	steady(t, e.store, a)
 	r.prekey(2, now.Add(protocol.MaxPrekeyLifetime), nil)
 	e.want(e.do("PUT", r.path("/prekey"), r.upload(2), r.pass(2)), 200, "")
 	late, known := m.Known(a)
@@ -229,7 +233,7 @@ func TestTheRecordAndTheRevocationsAreTwoRows(t *testing.T) {
 	if _, ok := revs["expires_at"]; ok {
 		t.Error("the revocations row has an expiry")
 	}
-	rev, err := protocol.SignRevocation(r.signer, a)
+	rev, err := protocol.SignRevocation(r.signer.key, a)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +287,7 @@ func TestASecondProcessLearnsWhatIsRevoked(t *testing.T) {
 
 	revoked := e.raw().register(protocol.MaxPrekeyLifetime)
 	e2.want(poll(revoked)(), 200, "")
-	rev, err := protocol.SignRevocation(revoked.signer, revoked.id.Address())
+	rev, err := protocol.SignRevocation(revoked.signer.key, revoked.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +409,7 @@ func TestASecondProcessInARevocationsWindow(t *testing.T) {
 	poll := func() reply { return e2.do("GET", r.path("/messages"), nil, e2.passFor(r.by[1], a, e2.name())) }
 	e2.want(poll(), http.StatusOK, "")       // the second process holds the mailbox
 	second.cache.write(a, evicted[*Mailbox]) // and its record cache loses it
-	sig, err := protocol.SignRevocation(r.signer, a)
+	sig, err := protocol.SignRevocation(r.signer.key, a)
 	if err != nil {
 		t.Fatal(err)
 	}

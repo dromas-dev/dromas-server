@@ -6,20 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"time"
 
 	"github.com/dromas-dev/dromas-client/protocol"
 )
 
-// registerLimit bounds a registration or prekey body: a post-quantum prekey
-// statement is ~2 KB, so this is generous.
+// registerLimit bounds a registration or prekey body: its largest, a
+// registration under a certificate, is about 21 KB in base64 (an identity
+// document of 2,624 bytes, a statement and a certificate statement of a few
+// hundred and 3,600, and two signatures of protocol.SignatureSize), so this is
+// generous.
 const registerLimit = 64 << 10
 
 // hintDocument is what to do about an identity document the server does not
 // take as one.
-const hintDocument = "the identity document is \"dromas-v1\", LF, one SSH public key with no comment, LF: look for a comment, CRLF or a missing final newline"
+const hintDocument = "the identity document is \"dromas-v1\", LF, then the DER SubjectPublicKeyInfo of an ML-DSA-87 key, and nothing after: dromas init writes it"
 
 // register is PUT /v1/<address> (PROTOCOL.md §11.7). It is a call of a mailbox that
 // does not exist yet, so its address pays for it: its body is read only once
@@ -60,21 +62,22 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) error {
 	if err := required("identity", req.Identity, "prekey", req.Prekey, "prekey_signature", req.PrekeySignature); err != nil {
 		return err
 	}
+	if err := certificatePair(req.Certificate, req.CertificateSignature); err != nil {
+		return err
+	}
 	if protocol.AddressOf(req.Identity) != h {
 		return fail(protocol.CodeIdentityMismatch, hintDocument, "the identity document does not hash to the address")
 	}
-	// The document's form, then its key's type, then its key (PROTOCOL.md §11.7).
-	// A well-formed document of a type the protocol does not define, or that
-	// this server does not register, is neither malformed nor a bad key.
+	// The document's form, then its key's type (PROTOCOL.md §11.7 steps 3
+	// and 4). A well-formed document of a key type the protocol does not
+	// define is neither malformed nor a bad key.
 	id, err := protocol.ParseIdentity(req.Identity)
 	switch {
-	case errors.Is(err, protocol.ErrIdentityFormat):
-		return failErr(protocol.CodeIdentityMismatch, hintDocument, err)
-	case errors.Is(err, protocol.ErrIdentityType), err == nil && !slices.Contains(s.identityTypes, id.Type()):
-		return fail(protocol.CodeUnsupportedKeyType, "make a mailbox whose identity is an ssh-ed25519 key, as dromas init does unless told otherwise",
-			"this server registers identities of these key types: %s", keyTypesValue(s.identityTypes))
+	case errors.Is(err, protocol.ErrIdentityType):
+		return fail(protocol.CodeUnsupportedKeyType, "make a mailbox whose identity is an ML-DSA-87 key, as dromas init does",
+			"this server registers identities of one key type, ML-DSA-87")
 	case err != nil:
-		return failErr(protocol.CodeInvalidKey, "make a new identity: dromas init in a new mailbox", err)
+		return failErr(protocol.CodeIdentityMismatch, hintDocument, err)
 	}
 	// A mailbox registered, or an address its identity revoked, is answered from
 	// what is kept of the address, whatever the statement and however many
@@ -82,7 +85,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) error {
 	// from memory, with nothing counted, or from one read.
 	cur, known := s.store.Known(h)
 	if known && settled(cur) {
-		return s.registered(w, r, id, cur, &req, false)
+		return s.registered(w, r, cur, &req, false)
 	}
 	// The read is counted as what it turns out to be: under the
 	// registrations it would spend, reserved before it, given back if it
@@ -97,7 +100,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) error {
 		case err != nil:
 			return err
 		case settled(read):
-			return s.registered(w, r, id, read, &req, false)
+			return s.registered(w, r, read, &req, false)
 		}
 		return refused
 	}
@@ -108,12 +111,12 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) error {
 	}
 	if settled(cur) {
 		g.release(s.now())
-		return s.registered(w, r, id, cur, &req, false)
+		return s.registered(w, r, cur, &req, false)
 	}
 	// A registration that would make a mailbox: the counts kept here bound the
 	// signatures and the pass that follow, which reserve no miss of their own.
 	g.keep()
-	p, signer, err := s.checkPrekey(id, req.Prekey, req.PrekeySignature, [32]byte{})
+	p, signer, err := s.checkPrekey(id, req.Prekey, req.PrekeySignature, req.Certificate, req.CertificateSignature, nil)
 	if err != nil {
 		return err
 	}
@@ -130,7 +133,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) error {
 	// key under the certificate, which shows the identity chose that key;
 	// and a pass, which runs out at most protocol.MaxPassLifetime ahead,
 	// shows that its holder was here within that time.
-	if err := s.checkPassBounded(r, h, string(id.PublicKey().Marshal()), signerHash(id, signer), signer.Rank()); err != nil {
+	if err := s.checkPassBounded(r, h, takesStatement(req.Identity, signer, req.Certificate, req.CertificateSignature)); err != nil {
 		return err
 	}
 	// No mailbox is registered here: an If-Match is false, and If-None-Match: *
@@ -148,9 +151,10 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) error {
 		Statement:      req.Prekey,
 		Signature:      req.PrekeySignature,
 		Prekey:         p,
+		Certificate:    req.Certificate,
+		CertificateSig: req.CertificateSignature,
 		Rank:           signer.Rank(),
-		Signer:         signerHash(id, signer),
-		SenderKeyTypes: protocol.Declaration(req.SenderKeyTypes),
+		Signer:         signerHash(signer),
 		Created:        now,
 		Expires:        keep(time.Time{}, p, signer),
 	}
@@ -178,7 +182,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) error {
 	case rerr != nil:
 		return rerr
 	case settled(read):
-		answer := s.registered(w, r, id, read, &req, true)
+		answer := s.registered(w, r, read, &req, true)
 		if answer == nil && exists { // the identical registration another request made: this one made nothing
 			g.refund(s.now())
 		}
@@ -191,6 +195,19 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) error {
 	busy := fail(protocol.CodeUnavailable, "retry", "this mailbox is being registered") // a read that does not see the record yet
 	busy.retryAfter = time.Second
 	return busy
+}
+
+// certificatePair refuses a body with a certificate and no identity's
+// signature over it, or the signature without the certificate
+// (PROTOCOL.md §5.2, §11.7 step 2), naming the member it lacks.
+func certificatePair(cert, sig protocol.Bytes) error {
+	switch {
+	case cert != nil && sig == nil:
+		return required("certificate_signature", sig)
+	case cert == nil && sig != nil:
+		return required("certificate", cert)
+	}
+	return nil
 }
 
 // statementRevoked is the answer to a prekey statement under a certificate the
@@ -206,8 +223,11 @@ func settled(b *Mailbox) bool { return b.open() || b != nil && b.State == Revoke
 
 // registered answers a registration of a mailbox that is registered, or of an
 // address that is revoked, from its record: registration never changes it.
-// An identical retry is answered 200 once its pass, by the identity or the
-// mailbox's current signer, is checked; nothing else is. A signer the identity's revocation of
+// An identical retry, whose identity document, statement and certificate
+// statement are byte for byte the record's whatever their signatures
+// (PROTOCOL.md §2.3), is answered 200 once its pass, by the identity or the
+// mailbox's current signer, is checked; nothing else is, and the record keeps
+// what it stored, its signatures included. A signer the identity's revocation of
 // certificates covers signs nothing this server takes, the mailbox's current
 // statement sent again included, so it is refused before the pass, as a
 // prekey upload's identical retry is (PROTOCOL.md §10.2).
@@ -222,11 +242,11 @@ func settled(b *Mailbox) bool { return b.open() || b != nil && b.State == Revoke
 // (checkPassBounded), which its own statement's pass has passed already
 // where the mailbox is the one it sent; register gives them back where
 // another request made it.
-func (s *Server) registered(w http.ResponseWriter, r *http.Request, id *protocol.Identity, cur *Mailbox, req *protocol.RegisterRequest, bounded bool) error {
+func (s *Server) registered(w http.ResponseWriter, r *http.Request, cur *Mailbox, req *protocol.RegisterRequest, bounded bool) error {
 	switch {
 	case cur.State == Revoked:
 		return revokedWith(cur)
-	case !bytes.Equal(cur.Identity, req.Identity) || !bytes.Equal(cur.Statement, req.Prekey) || !bytes.Equal(cur.Signature, req.PrekeySignature):
+	case !bytes.Equal(cur.Identity, req.Identity) || !bytes.Equal(cur.Statement, req.Prekey) || !bytes.Equal(cur.Certificate, req.Certificate):
 		return fail(protocol.CodeMailboxAlreadyExists, "registered: to replace its prekey, dromas prekey renew", "this address is registered with another prekey")
 	}
 	if listed, err := cur.listed(cur.Rank); err != nil {
@@ -234,13 +254,12 @@ func (s *Server) registered(w http.ResponseWriter, r *http.Request, id *protocol
 	} else if listed {
 		return statementRevoked()
 	}
-	key := string(id.PublicKey().Marshal())
 	if bounded {
-		if err := s.checkPassBounded(r, cur.Addr, key, cur.Signer, cur.Rank); err != nil {
+		if err := s.checkPassBounded(r, cur.Addr, takesRecord(cur)); err != nil {
 			return err
 		}
 	} else {
-		if err := s.checkPass(r, cur.Addr, key, cur.Signer, cur.Rank, false, nil); err != nil {
+		if err := s.checkPass(r, cur.Addr, takesRecord(cur), nil); err != nil {
 			return err
 		}
 		// The mailbox's calls, with whatever its account lifts, read from the
@@ -260,30 +279,33 @@ func (s *Server) registered(w http.ResponseWriter, r *http.Request, id *protocol
 	return nil
 }
 
-// take makes p, signed by signer, mailbox b's current prekey statement
-// (PROTOCOL.md §11.9), in place of the one before, whatever its key: a new
+// take makes p, the statement req brings, signed by signer, mailbox b's
+// current prekey statement, with the certificate req brings beside it where
+// signer is a working key (PROTOCOL.md §11.9), in place of the one before,
+// whatever its key: a new
 // key each renewal is the client's rule (PROTOCOL.md §12.4). The record's
 // expiry is raised to when nothing of the new statement is valid, if that is
 // later (keep).
-func take(b *Mailbox, id *protocol.Identity, statement, sig []byte, p *protocol.Prekey, signer *protocol.Signer, senders []string) {
-	b.Statement, b.Signature, b.Prekey = statement, sig, p
-	b.Rank, b.Signer = signer.Rank(), signerHash(id, signer)
-	b.SenderKeyTypes = protocol.Declaration(senders) // the declaration that comes with this prekey, in place of the one before
+func take(b *Mailbox, req *protocol.PrekeyRequest, p *protocol.Prekey, signer *protocol.Signer) {
+	b.Statement, b.Signature, b.Prekey = req.Prekey, req.PrekeySignature, p
+	b.Certificate, b.CertificateSig = req.Certificate, req.CertificateSignature
+	b.Rank, b.Signer = signer.Rank(), signerHash(signer)
 	b.Expires = keep(b.Expires, p, signer)
 }
 
 // checkPrekey verifies a prekey statement of the identity id's mailbox,
-// signed by the identity or a working key under a certificate the identity
-// made (protocol.VerifyPrekey), and one that could be published now, not
+// signed by the identity, with no certificate beside it, or by a working key
+// under the certificate cert beside it, which the identity signed (certSig),
+// as the statement's rank names (protocol.VerifyPrekey), and one that could be published now, not
 // expired and ending at most protocol.MaxPrekeyLifetime from now, which is an
 // hour past what a client asks for. It returns the signer too: holding it to
 // the revocation of certificates held, and to the mailbox's order, is the
 // caller's.
 //
 // A certificate is held to the sanity refusals, each exact at this server's
-// clock (PROTOCOL.md §11.7): begun, not ended, and, unless its hash is
-// current, the signer of the mailbox's current statement, running no longer
-// than Limits.MaxCertificateLifetime. The maximum is for a certificate first
+// clock (PROTOCOL.md §11.7): begun, not ended, and, unless it is current, the
+// certificate of the mailbox's current statement, byte for byte, running no
+// longer than Limits.MaxCertificateLifetime. The maximum is for a certificate first
 // taken: a renewal under the current one is not held to the maximum again,
 // so a lower maximum strands no mailbox under a certificate taken before.
 //
@@ -291,14 +313,14 @@ func take(b *Mailbox, id *protocol.Identity, statement, sig []byte, p *protocol.
 // certificate and its statement with an hour of room (PROTOCOL.md §3.4), so
 // one of these is nearly always the caller's clock, and a new statement
 // signed by the same clock would be refused the same way.
-func (s *Server) checkPrekey(id *protocol.Identity, statement, sig []byte, current [32]byte) (*protocol.Prekey, *protocol.Signer, error) {
+func (s *Server) checkPrekey(id *protocol.Identity, statement, sig, cert, certSig, current []byte) (*protocol.Prekey, *protocol.Signer, error) {
 	const (
 		check   = ": check it, then dromas init for a new mailbox, dromas prekey renew for one in use"
 		early   = "a certificate starts an hour before it is made, so this machine's clock reads more than an hour ahead of the server's" + check
 		tooLong = "a client signs a prekey for no longer than the protocol's prekey lifetime, so this machine's clock reads more than an hour ahead of the server's" + check
 	)
 	now := s.now()
-	p, signer, err := protocol.VerifyPrekey(id, statement, sig, now)
+	p, signer, err := protocol.VerifyPrekey(id, statement, sig, cert, certSig, now)
 	switch {
 	case errors.Is(err, protocol.ErrCertificateNotBegun):
 		return nil, nil, failErr(protocol.CodeInvalidValidityPeriod, early, err)
@@ -307,7 +329,7 @@ func (s *Server) checkPrekey(id *protocol.Identity, statement, sig []byte, curre
 	case err != nil:
 		return nil, nil, failErr(protocol.CodeInvalidKey, "sign a new prekey statement: dromas prekey renew", err)
 	}
-	if c := signer.Certificate(); c != nil && signerHash(id, signer) != current {
+	if c := signer.Certificate(); c != nil && !bytes.Equal(c.Statement(), current) {
 		if limit := s.limits().maxCertificate(); uint64(max(c.Lifetime(), 0)/time.Second) > limit {
 			return nil, nil, fail(protocol.CodeCertificateLifetimeTooLong, "certify a new working key for no longer than this server's maximum, max_certificate_lifetime_seconds in GET /v1/: dromas prekey renew where the identity can sign, or dromas cert request for the identity's holder to certify",
 				"the certificate runs longer than this server takes one for, %d seconds", maxLifetimeValue(limit))
@@ -357,6 +379,9 @@ func (s *Server) prekey(w http.ResponseWriter, r *http.Request) error {
 	if err := required("prekey", req.Prekey, "prekey_signature", req.PrekeySignature); err != nil {
 		return err
 	}
+	if err := certificatePair(req.Certificate, req.CertificateSignature); err != nil {
+		return err
+	}
 	b, err := s.lookup(r, h)
 	switch {
 	case err != nil:
@@ -370,19 +395,21 @@ func (s *Server) prekey(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	key := string(id.PublicKey().Marshal())
 	refusedRevoked := statementRevoked()
-	// An identical retry: it was verified when it was stored, so only its
-	// pass is checked, and nothing changes. A signer the identity's revocation
-	// of certificates covers signs nothing this server takes, the mailbox's
-	// current statement sent again included (PROTOCOL.md §10.2).
-	if bytes.Equal(req.Prekey, b.Statement) && bytes.Equal(req.PrekeySignature, b.Signature) {
+	// An identical retry, its statement and its certificate statement the
+	// record's byte for byte, whatever their signatures (PROTOCOL.md §2.3):
+	// it was verified when it was stored, so only its pass is checked, and
+	// nothing changes, the record keeping the signatures it stored. A signer
+	// the identity's revocation of certificates covers signs nothing this
+	// server takes, the mailbox's current statement sent again included
+	// (PROTOCOL.md §10.2).
+	if bytes.Equal(req.Prekey, b.Statement) && bytes.Equal(req.Certificate, b.Certificate) {
 		if listed, err := b.listed(b.Rank); err != nil {
 			return err
 		} else if listed {
 			return refusedRevoked
 		}
-		if err := s.checkPass(r, h, key, b.Signer, b.Rank, false, nil); err != nil {
+		if err := s.checkPass(r, h, takesRecord(b), nil); err != nil {
 			return err
 		}
 		if err := s.spendOwner(r.Context(), h); err != nil {
@@ -400,7 +427,7 @@ func (s *Server) prekey(w http.ResponseWriter, r *http.Request) error {
 	// another signer of the same rank, and never to one its identity's
 	// revocation of certificates covers. The rank is compared as a number:
 	// the identity ranks 0, below every certificate.
-	o, err := protocol.PrekeyOrder(req.Prekey, req.PrekeySignature)
+	o, err := protocol.PrekeyOrder(req.Prekey, req.Certificate)
 	if err != nil {
 		if err := s.failed(r); err != nil {
 			return err
@@ -421,14 +448,14 @@ func (s *Server) prekey(w http.ResponseWriter, r *http.Request) error {
 	if o.Rank == b.Rank && o.Serial <= b.Prekey.Serial {
 		return fail(protocol.CodeSerialTooLow, "a newer prekey is already published: dromas prekey renew takes the next serial", "under the mailbox's current signer the serial must be above %d", prekeySerialValue(b.Prekey.Serial))
 	}
-	p, signer, err := s.checkPrekey(id, req.Prekey, req.PrekeySignature, b.Signer)
-	if err == nil && (signer.Rank() != o.Rank || signerHash(id, signer) != o.Signer || p.Serial != o.Serial) {
+	p, signer, err := s.checkPrekey(id, req.Prekey, req.PrekeySignature, req.Certificate, req.CertificateSignature, b.Certificate)
+	if err == nil && (signer.Rank() != o.Rank || signerHash(signer) != o.Signer || p.Serial != o.Serial) {
 		err = fail(protocol.CodeInvalidKey, "sign a new prekey statement: dromas prekey renew", "the statement does not read the same verified as unverified")
 	}
 	if err != nil {
 		return err
 	}
-	if err := s.checkPass(r, h, key, signerHash(id, signer), signer.Rank(), false, nil); err != nil {
+	if err := s.checkPass(r, h, takesStatement(b.Identity, signer, req.Certificate, req.CertificateSignature), nil); err != nil {
 		return err
 	}
 	// A renewal by the mailbox's current signer spends the mailbox's calls and
@@ -477,7 +504,7 @@ func (s *Server) prekey(w http.ResponseWriter, r *http.Request) error {
 			counted.release(s.now())
 		}
 	}()
-	take(b, id, req.Prekey, req.PrekeySignature, p, signer, req.SenderKeyTypes)
+	take(b, &req, p, signer)
 	if err := s.store.UpdateMailbox(detached(r.Context()), b); err != nil {
 		stored = mayHaveApplied(err)
 		if errors.Is(err, ErrStale) {
@@ -492,8 +519,8 @@ func (s *Server) prekey(w http.ResponseWriter, r *http.Request) error {
 
 // getMailbox is GET /v1/<address>, the one read of a mailbox: everything a sender
 // needs before it posts, which is the identity document, the current prekey
-// statement with its signature, the key types the mailbox declared with it, and
-// the revocation of its certificates held (PROTOCOL.md §11.8). A revoked
+// statement with its signature, its certificate where a working key signs it,
+// and the revocation of its certificates held (PROTOCOL.md §11.8). A revoked
 // address is 410 with its record, which proves itself: a client takes
 // "revoked" on nothing less, and needs no second call for it. An address
 // with no mailbox is 404, whatever its identity revoked of its certificates.
@@ -517,7 +544,8 @@ func (s *Server) getMailbox(w http.ResponseWriter, r *http.Request) error {
 		return noSuchMailbox
 	}
 	body, err := jsonBytes(protocol.MailboxResponse{
-		Identity: b.Identity, Prekey: b.Statement, PrekeySignature: b.Signature, SenderKeyTypes: b.SenderKeyTypes,
+		Identity: b.Identity, Prekey: b.Statement, PrekeySignature: b.Signature,
+		Certificate: b.Certificate, CertificateSignature: b.CertificateSig,
 		RevokedCertificates: b.RevokedCerts, RevokedCertificatesSignature: b.RevokedCertsSig,
 	})
 	if err != nil {

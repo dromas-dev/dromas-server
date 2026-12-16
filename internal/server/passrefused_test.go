@@ -21,8 +21,6 @@ package server
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"net/http"
 	"strconv"
@@ -32,7 +30,6 @@ import (
 	"time"
 
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // unknownStore is a store whose memory holds no record (Known), as a
@@ -71,10 +68,10 @@ func otherPasses(r *raw, n uint64) map[string]string {
 	}
 }
 
-// forgeRecord writes into r's record the hash of a certificate for r's
-// address, of the record's serial, in every rule, that another key signed,
-// and returns a pass under it: the first two steps of passCheck take it, and
-// the identity's check refuses it (the second certificate_superseded).
+// forgeRecord writes into r's record a certificate for r's address, of the
+// record's serial, in every rule, that another key signed, and returns a
+// pass under it: its rank is the record's, and the identity's check of the
+// certificate refuses it (the second certificate_superseded).
 func forgeRecord(e *env, r *raw) string {
 	e.t.Helper()
 	ctx := context.Background()
@@ -83,26 +80,31 @@ func forgeRecord(e *env, r *raw) string {
 	if err != nil || b == nil {
 		e.t.Fatalf("the mailbox's record: %v", err)
 	}
-	_, wpriv, _ := ed25519.GenerateKey(rand.Reader)
-	work, err := ssh.NewSignerFromKey(wpriv)
+	work := newKey(e.t)
+	statement, err := protocol.NewCertificateStatement(a, work.PublicKey(), b.Rank, e.clock.Now(), DefaultLimits().MaxCertificateLifetime)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	unix := uint64(e.clock.Now().Unix()) //nolint:gosec // a test clock
-	c := &ssh.Certificate{Key: work.PublicKey(), Serial: b.Rank, CertType: ssh.UserCert, KeyId: protocol.CertificateKeyID,
-		ValidPrincipals: []string{a.String()}, ValidAfter: unix - 60, ValidBefore: unix + 65*86400}
-	if err := c.SignCert(rand.Reader, e.raw().signer); err != nil {
-		e.t.Fatal(err)
-	}
-	under, err := ssh.NewCertSigner(c, work)
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	b.Signer = sha256.Sum256(c.Marshal())
+	b.Certificate, b.CertificateSig, b.Signer = statement, e.raw().signer.sign(e.t, statement), sha256.Sum256(statement)
 	if err := e.store.UpdateMailbox(ctx, b); err != nil {
 		e.t.Fatal(err)
 	}
-	return e.passFor(under, a, e.name())
+	pass, _, err := protocol.NewPass(work, a, b.Rank, e.name(), e.clock.Now())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return pass
+}
+
+// onRecord is r's registration of statement serial, carrying the certificate
+// r's record holds, whatever it is: an identical retry of the record
+// (PROTOCOL.md §2.3).
+func onRecord(e *env, r *raw, serial uint64) protocol.RegisterRequest {
+	e.t.Helper()
+	b := mustMailbox(e.t, e, r.id.Address())
+	req := r.registration(serial)
+	req.Certificate, req.CertificateSignature = b.Certificate, b.CertificateSig
+	return req
 }
 
 // notCurrentNaming is wantNotCurrent, and the detail names the same number
@@ -124,13 +126,16 @@ func TestARegistrationOfANewMailboxNamesItsStatementsCertificate(t *testing.T) {
 	r.prekey(5, e.clock.Now().Add(protocol.MaxPrekeyLifetime), nil)
 	r.certify(1)
 	for name, pass := range map[string]string{
-		"under certificate 1, below":       r.pass(1),
-		"under certificate 6, above":       e.passFor(r.certify(6), r.id.Address(), e.name()),
-		"under certificate 5, another one": e.passFor(r.certify(5), r.id.Address(), e.name()),
+		"under certificate 1, below": r.pass(1),
+		"under certificate 6, above": e.passFor(r.certify(6), r.id.Address(), e.name()),
 	} {
 		t.Logf("register %s", name)
 		e.notCurrentNaming(e.do("PUT", r.path(""), r.registration(5), pass), 5)
 	}
+	// A pass naming the statement's certificate's serial, by another
+	// certificate of that serial, is no pass of the signer the call takes:
+	// invalid_pass (PROTOCOL.md §8).
+	e.want(e.do("PUT", r.path(""), r.registration(5), e.passFor(r.certify(5), r.id.Address(), e.name())), 401, protocol.CodeInvalidPass)
 	e.want(e.do("PUT", r.path(""), r.registration(5), r.pass(5)), 201, "")
 
 	// An address whose identity revoked certificates before it registered
@@ -157,7 +162,8 @@ func TestARegistrationOfAMailboxNotInMemoryNamesItsCurrentCertificate(t *testing
 		e.notCurrentNaming(e.do("PUT", r.path(""), r.registration(3), pass), 3)
 	}
 	e.want(e.do("PUT", r.path(""), r.registration(3), r.pass(3)), 200, "")
-	e.notCurrentNaming(e.do("PUT", r.path(""), r.registration(3), forgeRecord(e, r)), 3)
+	pass := forgeRecord(e, r)
+	e.notCurrentNaming(e.do("PUT", r.path(""), onRecord(e, r, 3), pass), 3)
 }
 
 // registered: the same, for a mailbox this process holds.
@@ -170,7 +176,8 @@ func TestARegistrationOfAMailboxInMemoryNamesItsCurrentCertificate(t *testing.T)
 		e.notCurrentNaming(e.do("PUT", r.path(""), r.registration(3), pass), 3)
 	}
 	e.want(e.do("PUT", r.path(""), r.registration(3), r.pass(3)), 200, "")
-	e.notCurrentNaming(e.do("PUT", r.path(""), r.registration(3), forgeRecord(e, r)), 3)
+	pass := forgeRecord(e, r)
+	e.notCurrentNaming(e.do("PUT", r.path(""), onRecord(e, r, 3), pass), 3)
 }
 
 // prekey, an identical retry: the mailbox's current certificate.
@@ -183,7 +190,10 @@ func TestAnIdenticalUploadNamesTheCurrentCertificate(t *testing.T) {
 		e.notCurrentNaming(e.do("PUT", r.path("/prekey"), r.upload(3), pass), 3)
 	}
 	e.want(e.do("PUT", r.path("/prekey"), r.upload(3), r.pass(3)), 200, "")
-	e.notCurrentNaming(e.do("PUT", r.path("/prekey"), r.upload(3), forgeRecord(e, r)), 3)
+	pass := forgeRecord(e, r)
+	held := onRecord(e, r, 3)
+	e.notCurrentNaming(e.do("PUT", r.path("/prekey"), protocol.PrekeyRequest{Prekey: held.Prekey, PrekeySignature: held.PrekeySignature,
+		Certificate: held.Certificate, CertificateSignature: held.CertificateSignature}, pass), 3)
 }
 
 // prekey, an upload: the new statement's certificate, not the mailbox's current
@@ -338,8 +348,8 @@ func TestARevokedCurrentCertificateIsAnsweredBeforeThePass(t *testing.T) {
 	e.want(e.do("GET", r.path("/messages"), nil, r.pass(6)), 200, "")
 }
 
-// While a mailbox's current certificate is revoked, a pass that names any key
-// but the identity's is certificate_revoked whatever its date or signature
+// While a mailbox's current certificate is revoked, a pass of any rank but
+// the identity's, 0, is certificate_revoked whatever its date or signature
 // (PROTOCOL.md §8, §11.4 rule 1). The identity's pass is judged as any pass
 // is, which is the control: one run out is pass_expired.
 func TestARevokedCertificateAnswersEveryOtherPassFirst(t *testing.T) {
@@ -348,9 +358,9 @@ func TestARevokedCertificateAnswersEveryOtherPassFirst(t *testing.T) {
 	r := at3(e)
 	e.want(e.do("PUT", r.path("/revocation"), r.certs(3), ""), http.StatusOK, "")
 	a, now := r.id.Address(), e.clock.Now()
-	at := func(signer ssh.Signer, when time.Time) string {
+	at := func(s *signer, when time.Time) string {
 		t.Helper()
-		auth, _, err := protocol.NewPass(signer, a, e.name(), when)
+		auth, _, err := protocol.NewPass(s.key, a, s.rank(), e.name(), when)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -360,7 +370,7 @@ func TestARevokedCertificateAnswersEveryOtherPassFirst(t *testing.T) {
 		"valid":     at(r.work[3], now),
 		"run out":   at(r.work[3], now.Add(-time.Hour)),
 		"too ahead": at(r.work[3], now.Add(2*time.Hour)),
-		"no signature": protocol.PassScheme + ` address="` + a.String() + `", not_after="` +
+		"no signature": protocol.PassScheme + ` address="` + a.String() + `", rank="3", not_after="` +
 			now.Add(protocol.MaxPassLifetime/2).Format(protocol.TimeLayout) + `", signature="AAAA"`,
 	}
 	revoked := func() {
@@ -530,6 +540,7 @@ func TestASendIsJudgedByItsSendersReadEvenWhereMemoryKeepsItOut(t *testing.T) {
 	a := r.id.Address()
 	e.want(e.do("PUT", r.path("/revocation"), r.certs(2), ""), 200, "")
 	settle(t, e)
+	steady(t, e.store, a) // the feed's echo of the revocation may have made memory forget the record (ARCHITECTURE.md § Following the feed)
 	revoked, _ := m.Known(a)
 	if l, err := revoked.listed(revoked.Rank); err != nil || !l {
 		t.Fatalf("memory does not show certificate 2 revoked: %v %v", l, err)

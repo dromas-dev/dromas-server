@@ -48,6 +48,10 @@ func inAccount(e *env, r *raw, uses int) string {
 	e.t.Helper()
 	_, key := accountEnv(e.t, e, false, uses+1)
 	e.want(e.do(http.MethodPut, r.path("/account"), protocol.AdoptRequest{Key: key}, r.pass(1)), http.StatusOK, "")
+	// The feed's echo of the adopt carries the record's out-of-line columns
+	// unchanged, and memory forgets the address (ARCHITECTURE.md § Following
+	// the feed): it is loaded again once the echo has come.
+	steady(e.t, e.store, r.id.Address())
 	return key
 }
 
@@ -277,7 +281,7 @@ func TestAPreconditionIsIgnoredWhereTheAnswerWouldBeARefusal(t *testing.T) {
 	nobody := e.raw()
 	nobody.prekey(1, e.clock.Now().Add(protocol.MaxPrekeyLifetime), nil)
 	gone := e.raw().register(protocol.MaxPrekeyLifetime)
-	rev, err := protocol.SignRevocation(gone.signer, gone.id.Address())
+	rev, err := protocol.SignRevocation(gone.signer.key, gone.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}

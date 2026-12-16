@@ -110,7 +110,7 @@ func TestAccounts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	l := relaxed()
-	l.SendsPerDay, l.MaxSize, l.AccountMaxSize, l.SendsBurst = 2, 4096, 16384, 2 // the smallest message is 2,048 bytes
+	l.SendsPerDay, l.MaxSize, l.AccountMaxSize, l.SendsBurst = 2, 16384, 65536, 2 // the smallest message is about 7 KB
 
 	t.Run("an unmetered account lifts the daily limit and the cap", func(t *testing.T) {
 		e := newEnv(t, l)
@@ -122,13 +122,13 @@ func TestAccounts(t *testing.T) {
 		for i := range 3 {
 			send(t, a, b, strings.Repeat("x", 100*i))
 		}
-		send(t, a, b, strings.Repeat("x", 5000)) // over 4096
-		if _, err := a.Send(ctx, b.Address(), strings.Repeat("x", 20000)); !tooLarge(err, 16384) {
+		send(t, a, b, strings.Repeat("x", 12000)) // over 16384
+		if _, err := a.Send(ctx, b.Address(), strings.Repeat("x", 70000)); !tooLarge(err, 65536) {
 			t.Fatalf("over the largest cap: %v", err)
 		}
 		// A mailbox in no account has the server's limits.
 		send(t, c, b, "1")
-		if _, err := c.Send(ctx, b.Address(), strings.Repeat("x", 5000)); !tooLarge(err, 4096) {
+		if _, err := c.Send(ctx, b.Address(), strings.Repeat("x", 12000)); !tooLarge(err, 16384) {
 			t.Fatalf("over the cap: %v", err)
 		}
 		send(t, c, b, "2")
@@ -147,7 +147,7 @@ func TestAccounts(t *testing.T) {
 		if err := a.Leave(ctx); err != nil {
 			t.Fatalf("leave again: %v", err)
 		}
-		if _, err := a.Send(ctx, b.Address(), strings.Repeat("x", 5000)); !tooLarge(err, 4096) {
+		if _, err := a.Send(ctx, b.Address(), strings.Repeat("x", 12000)); !tooLarge(err, 16384) {
 			t.Fatalf("after leaving, over the cap: %v", err)
 		}
 		send(t, a, b, "4")
@@ -257,7 +257,7 @@ func TestAccounts(t *testing.T) {
 		e.want(e.do(http.MethodDelete, r.path("/account"), nil, pass), 204, "")
 		// Over the sender's own cap, a send is refused before its body is
 		// read: here, before the server finds it is no age file.
-		e.want(e.do(http.MethodPost, r.path("/messages"), r.sealed(1, make([]byte, 16384)), pass), 413, protocol.CodeContentTooLarge)
+		e.want(e.do(http.MethodPost, r.path("/messages"), r.sealed(1, make([]byte, 16385)), pass), 413, protocol.CodeContentTooLarge)
 	})
 }
 

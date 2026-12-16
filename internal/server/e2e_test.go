@@ -19,7 +19,6 @@ import (
 	"github.com/dromas-dev/dromas-client/api/apitest"
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // clock is a settable clock shared by the server and the clients.
@@ -53,6 +52,13 @@ type env struct {
 	inMemory *http.Client
 	mu       sync.Mutex
 	middle   func(w http.ResponseWriter, r *http.Request, next http.Handler)
+	// signed holds each pass passFor made, by its signer's key, its rank,
+	// its mailbox, its server and its time, so that a pass asked for again at
+	// the same clock is the same value, as a client keeps the pass it signed:
+	// ML-DSA signs hedged, so a pass signed twice is two values (PROTOCOL.md
+	// §3.2), and the server remembers a pass by its value.
+	signedMu sync.Mutex
+	signed   map[string]string
 }
 
 func relaxed() Limits {
@@ -201,19 +207,19 @@ func bodyOf(t *testing.T, d client.Delivery) string {
 	return s
 }
 
-// signer loads a mailbox's identity key from its state directory, as an operator
-// who stole it, or a test, would.
-func signer(t *testing.T, b *client.Mailbox) ssh.Signer {
+// identityOf loads a mailbox's identity key from its state directory, as an
+// operator who stole it, or a test, would.
+func identityOf(t *testing.T, b *client.Mailbox) *signer {
 	t.Helper()
 	k, err := os.ReadFile(filepath.Join(b.Dir(), "identity"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := ssh.ParsePrivateKey(k)
+	key, err := protocol.ParseKey(k)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s
+	return &signer{key: key}
 }
 
 func TestEndToEnd(t *testing.T) {

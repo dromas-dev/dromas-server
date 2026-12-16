@@ -37,12 +37,12 @@ defaults:
 
 jobs:
   test:
-    # Two OpenSSH releases for test/interop.sh's script, 9.6p1 and 10.2p1, and
-    # arm64, the other architecture a release is built for.
+    # Ubuntu 26.04, whose OpenSSL 3.5 runs test/interop.sh's script, on x64
+    # and arm64, the two architectures a release is built for.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-26.04, ubuntu-26.04-arm]
+        os: [ubuntu-26.04, ubuntu-26.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -67,7 +67,7 @@ jobs:
           docker exec valkey valkey-cli ping
       - name: tools
         run: |
-          go version; ssh -V; jq --version; curl --version | head -1; bash --version | head -1; nginx -v
+          go version; openssl version; jq --version; curl --version | head -1; bash --version | head -1; nginx -v
           go list -m github.com/dromas-dev/dromas-client
           docker exec postgres postgres --version
           docker exec valkey valkey-server --version
@@ -88,10 +88,23 @@ jobs:
         run: scripts/check.sh full
       - name: compose
         # examples/docker-compose.yaml as README.md's "Run it with Docker Compose"
-        # runs it, every image as the file pins it, with two Go mailboxes from
-        # the client release go.mod requires: test/compose.sh, which a laptop
-        # runs too.
-        run: test/compose.sh
+        # runs it, with two Go mailboxes from the client release go.mod
+        # requires: test/compose.sh, which a laptop runs too. dromas-server's
+        # image is this commit's, built as a release builds it, the Dockerfile
+        # over the static binary in <os>/<arch>/ of its context, for this
+        # runner's architecture; every other image is as the file pins it.
+        env:
+          DROMAS_SERVER_IMAGE: dromas-server:ci
+        run: |
+          arch=$(go env GOARCH)
+          context="$RUNNER_TEMP/image"
+          mkdir -p "$context/linux/$arch"
+          cp Dockerfile "$context/"
+          CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+            -ldflags "-s -w -X github.com/dromas-dev/dromas-server/internal/server.commit=$(git rev-parse HEAD)" \
+            -o "$context/linux/$arch/dromas-server" ./cmd/dromas-server
+          docker build --platform "linux/$arch" -t "$DROMAS_SERVER_IMAGE" "$context"
+          test/compose.sh
 
   lint:
     runs-on: ubuntu-26.04

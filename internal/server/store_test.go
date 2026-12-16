@@ -27,8 +27,12 @@ import (
 func recordRow(b *Mailbox) row {
 	r := row{
 		"addr": bytes.Clone(b.Addr[:]), "identity": b.Identity, "created": msTime(b.Created),
-		"statement": b.Statement, "statement_sig": b.Signature, "rank": numeric(b.Rank), "signer": bytes.Clone(b.Signer[:]),
-		"senders": sendersColumn(b), "acl": nil, "account": nil, "expires_at": expiresColumn(b), "rev": toInt(b.Rev),
+		"statement": b.Statement, "statement_sig": b.Signature, "certificate": nil, "certificate_sig": nil,
+		"rank": numeric(b.Rank), "signer": bytes.Clone(b.Signer[:]),
+		"acl": nil, "account": nil, "expires_at": expiresColumn(b), "rev": toInt(b.Rev),
+	}
+	if c := optionalColumn(b.Certificate); c != nil {
+		r["certificate"], r["certificate_sig"] = c, optionalColumn(b.CertificateSig)
 	}
 	if acl := aclColumn(b); acl != nil {
 		r["acl"] = json.RawMessage(acl)
@@ -285,7 +289,7 @@ func TestTwoProcesses(t *testing.T) {
 	if r := e2.do(http.MethodGet, "/v1/"+b.Address().String()+"/messages", nil, tok()); r.status != http.StatusOK {
 		t.Fatalf("the new pass on the other process: %d %s", r.status, r.body)
 	}
-	if r := e2.do(http.MethodGet, "/v1/"+b.Address().String()+"/messages", nil, e2.passFor(signer(t, b), b.Address(), e2.name())); r.status != http.StatusOK {
+	if r := e2.do(http.MethodGet, "/v1/"+b.Address().String()+"/messages", nil, e2.passFor(identityOf(t, b), b.Address(), e2.name())); r.status != http.StatusOK {
 		t.Fatalf("the identity's pass on the other process: %d %s", r.status, r.body)
 	}
 }
@@ -479,6 +483,11 @@ func TestPollStaysInMemory(t *testing.T) {
 	if err := e.store.Revoke(ctx, b.Address(), &Revocations{Identity: rv.Identity, Address: rv.Revocation}, ExpectAnything); err != nil {
 		t.Fatal(err)
 	}
+	// The feed's echo of the revocation's raise of the record's rev carries
+	// its out-of-line columns unchanged, and memory forgets the record
+	// (ARCHITECTURE.md § Following the feed): the mailbox is loaded again, as
+	// its next use would, by the test's own reads.
+	steady(t, e.store, b.Address())
 	if cs.calls.Load() != before {
 		t.Fatal("the test's own calls were counted")
 	}
@@ -826,16 +835,16 @@ func TestUpdateMailboxIsConditional(t *testing.T) {
 	b := e.mailbox()
 	first, _ := e.store.Mailbox(ctx, b.Address())
 	second, _ := e.store.Mailbox(ctx, b.Address())
-	first.Rank++
+	first.Expires = first.Expires.Add(time.Second)
 	if err := e.store.UpdateMailbox(ctx, first); err != nil {
 		t.Fatal(err)
 	}
-	second.Rank += 2
+	second.Expires = second.Expires.Add(2 * time.Second)
 	if err := e.store.UpdateMailbox(ctx, second); !errors.Is(err, ErrStale) {
 		t.Fatalf("an update over a stale read: %v", err)
 	}
-	if got, _ := e.store.Mailbox(ctx, b.Address()); got.State != Active || got.Rank != first.Rank {
-		t.Fatalf("stored %v at certificate serial %d", got.State, got.Rank)
+	if got, _ := e.store.Mailbox(ctx, b.Address()); got.State != Active || !got.Expires.Equal(first.Expires) {
+		t.Fatalf("stored %v expiring at %v", got.State, got.Expires)
 	}
 }
 
@@ -1219,7 +1228,11 @@ func TestAWriteToARecordMadeBetweenMillisecondsIsTaken(t *testing.T) {
 		t.Errorf("a leave: %v", err)
 	}
 	e.want(e.do("PUT", revocationPath(box), to.certs(1), ""), http.StatusOK, "")
-	if b, ok := e.store.Known(box); !ok || !b.hasRecord() {
+	// On PostgreSQL the feed's echo of the revocation's raise of the record's
+	// rev carries the record's out-of-line columns unchanged, and memory
+	// forgets the record whenever it arrives (ARCHITECTURE.md § Following the
+	// feed), so only the in-memory backend shows the copy the write kept.
+	if b, ok := e.store.Known(box); !onPostgres() && (!ok || !b.hasRecord()) {
 		t.Error("after its own revocation of certificates, memory holds no copy of the record")
 	}
 }

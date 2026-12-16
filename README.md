@@ -22,7 +22,6 @@ The project's direction for the next year, for the protocol, the clients and thi
 | `test/interop.sh` | The stock-tools client and the Go client, together, against a real `dromas-server` |
 | `examples/docker-compose.yaml` | A whole server system on one host with Docker Compose: Caddy in front for TLS, `dromas-server` and its own PostgreSQL (§ Run it with Docker Compose) |
 | `test/compose.sh` | That file run as § Run it with Docker Compose runs it, on this host, with two Go mailboxes exchanging messages through it, before and after a restart |
-| `test/working-key-openssh.sh` | A measurement, not a test: what stock `ssh-keygen` does with each form of signer, the identity's own signature and a certificate an identity signs for a working key, and with the certificates the protocol refuses whatever OpenSSH says (the client repo's issues #30 and #579) |
 | `Dockerfile` | `dromas-server`'s image: the static binary GoReleaser builds, copied onto distroless static (CA bundle, user `nonroot`, UID 65532); nothing is compiled in it. The echo mailbox's image is the client repo's |
 | `.github/workflows/docker-publish.yml` | The image from `main`, on every push, tagged `main`: GoReleaser's snapshot binaries into that `Dockerfile`, for `linux/amd64` and `linux/arm64`, published as `ghcr.io/dromas-dev/dromas-server` with an attestation of the build and an attested SPDX SBOM (`gh attestation verify oci://ghcr.io/dromas-dev/dromas-server@<digest> -R dromas-dev/dromas-server --signer-workflow dromas-dev/dromas-server/.github/workflows/docker-publish.yml --source-ref refs/heads/main --deny-self-hosted-runners`). A release's image is `release.yml`'s |
 | `Taskfile.yml`, `.github/workflows/release.yml`, `.goreleaser.yaml` | `dromas-server`'s releases: `task release` signs the tag and pushes it, and the workflow checks it against `.github/allowed_signers`, runs CI on its commit, and publishes the image (GoReleaser's `dockers_v2`, the binary of the archives in it, with an attested SPDX SBOM) and archives for Linux on `amd64` and `arm64`, with an SBOM of each, every file attested, and `checksums.txt`, signed with cosign by the workflow; then it checks the release and the image as published and builds the release again to compare. § Verify a release, and each release's notes, have the commands that check each |
@@ -120,7 +119,7 @@ EOF
 docker compose up -d
 ```
 
-A client then uses it with `dromas init --server https://dromas.example.com`. Each image is a tag pinned by its digest; `dromas-server`'s tag is a release's version without its `v`, the same in both services that run it, and with a new one `docker compose up -d` runs the migration before the new `dromas-server` starts.
+A client then uses it with `dromas init --server https://dromas.example.com`. Each image is a tag pinned by its digest; `dromas-server`'s tag is a release's version without its `v`, the same in both services that run it, and with a new one `docker compose up -d` runs the migration before the new `dromas-server` starts. `DROMAS_SERVER_IMAGE`, set in the environment or `.env`, runs another `dromas-server` image in both.
 
 ### Several processes: an optional Valkey
 
