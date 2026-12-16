@@ -3,8 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -26,7 +25,6 @@ import (
 	"github.com/dromas-dev/dromas-client/api/apitest"
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // The server's answers, checked over raw HTTP, against the status map
@@ -219,12 +217,58 @@ func (e *env) httpClient() *http.Client {
 
 func (e *env) name() string { return strings.TrimPrefix(e.srv.URL, "http://") }
 
+// signer is a key that signs what a mailbox says: its identity, with no
+// certificate, or a working key under its certificate.
+type signer struct {
+	key  *mldsa.PrivateKey
+	cert *protocol.Certificate
+}
+
+// newKey is a new ML-DSA-87 key.
+func newKey(t testing.TB) *mldsa.PrivateKey {
+	t.Helper()
+	k, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+// rank is the rank the signer signs at (PROTOCOL.md §5): its certificate's
+// serial, and 0 for the identity.
+func (s *signer) rank() uint64 {
+	if s.cert == nil {
+		return 0
+	}
+	return s.cert.Serial()
+}
+
+// certificate is the certificate a statement the signer signs travels with,
+// and the identity's signature over it, as a body carries them: nil for the
+// identity.
+func (s *signer) certificate() (statement, signature protocol.Bytes) {
+	if s.cert == nil {
+		return nil, nil
+	}
+	return s.cert.Statement(), s.cert.Signature()
+}
+
+// sign is the signer's signature of message.
+func (s *signer) sign(t testing.TB, message []byte) []byte {
+	t.Helper()
+	sig, err := protocol.Sign(s.key, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sig
+}
+
 // passFor is a pass of mailbox a for the server called name, signed at the
 // test's clock by signer: the identity, or a working key under its
 // certificate.
-func (e *env) passFor(signer ssh.Signer, a protocol.Address, name string) string {
+func (e *env) passFor(s *signer, a protocol.Address, name string) string {
 	e.t.Helper()
-	auth, _, err := protocol.NewPass(signer, a, name, e.clock.Now())
+	auth, _, err := protocol.NewPass(s.key, a, s.rank(), name, e.clock.Now())
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -267,45 +311,41 @@ func mustMailbox(t *testing.T, e *env, a protocol.Address) *Mailbox {
 // worker loads the signer of a client's mailbox: under a certificate its
 // working key under its current certificate, and otherwise, where it
 // has none, its identity.
-func worker(t *testing.T, b *client.Mailbox) ssh.Signer {
+func worker(t *testing.T, b *client.Mailbox) *signer {
 	t.Helper()
 	st, err := b.Status(t.Context())
 	if err != nil || st.PrekeySerial == 0 {
 		t.Fatalf("the mailbox's status: %+v, %v", st, err)
 	}
+	read := func(path string) []byte {
+		t.Helper()
+		v, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	key := func(path string) *mldsa.PrivateKey {
+		t.Helper()
+		k, err := protocol.ParseKey(read(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
 	if st.CertificateSerial == 0 { // its identity signs
-		k, err := os.ReadFile(filepath.Join(b.Dir(), "identity"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		s, err := ssh.ParsePrivateKey(k)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
+		return &signer{key: key(filepath.Join(b.Dir(), "identity"))}
+	}
+	id, err := protocol.ParseIdentity(read(filepath.Join(b.Dir(), "identity.doc")))
+	if err != nil {
+		t.Fatal(err)
 	}
 	stem := filepath.Join(b.Dir(), "keys", "work", strconv.FormatUint(st.CertificateSerial, 10))
-	k, err := os.ReadFile(stem)
+	cert, err := protocol.CheckCertificateRecord(id, read(stem+".cert"), read(stem+".cert.sig"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	work, err := ssh.ParsePrivateKey(k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	line, err := os.ReadFile(stem + "-cert.pub")
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, _, _, _, err := ssh.ParseAuthorizedKey(line)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := ssh.NewCertSigner(key.(*ssh.Certificate), work)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
+	return &signer{key: key(stem), cert: cert}
 }
 
 // pass is a new pass of a client's mailbox, as the mailbox would sign it now.
@@ -321,26 +361,25 @@ func (e *env) pass(b *client.Mailbox) string {
 // under.
 type raw struct {
 	e                 *env
-	signer            ssh.Signer // the identity
+	signer            *signer // the identity
 	id                *protocol.Identity
 	keys              map[uint64]*age.HybridIdentity
 	stmt              map[uint64][]byte
 	sig               map[uint64][]byte
-	by                map[uint64]ssh.Signer // the signer of each statement, by its serial
-	work              map[uint64]ssh.Signer // a working key under its certificate, by the certificate's serial
+	by                map[uint64]*signer // the signer of each statement, by its serial
+	work              map[uint64]*signer // a working key under its certificate, by the certificate's serial
 	underCertificates bool
 }
 
 func (e *env) raw() *raw {
 	e.t.Helper()
-	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-	s, _ := ssh.NewSignerFromKey(priv)
-	id, err := protocol.NewIdentity(pub)
+	key := newKey(e.t)
+	id, err := protocol.NewIdentity(key.PublicKey())
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return &raw{e: e, signer: s, id: id, keys: map[uint64]*age.HybridIdentity{}, stmt: map[uint64][]byte{}, sig: map[uint64][]byte{},
-		by: map[uint64]ssh.Signer{}, work: map[uint64]ssh.Signer{}}
+	return &raw{e: e, signer: &signer{key: key}, id: id, keys: map[uint64]*age.HybridIdentity{}, stmt: map[uint64][]byte{}, sig: map[uint64][]byte{},
+		by: map[uint64]*signer{}, work: map[uint64]*signer{}}
 }
 
 func (r *raw) path(rest string) string { return "/v1/" + r.id.Address().String() + rest }
@@ -348,24 +387,20 @@ func (r *raw) path(rest string) string { return "/v1/" + r.id.Address().String()
 // certify makes a new working key and its certificate, of the given serial,
 // running the server's maximum, and replaces any the mailbox holds at that
 // serial.
-func (r *raw) certify(serial uint64) ssh.Signer {
+func (r *raw) certify(serial uint64) *signer {
 	r.e.t.Helper()
 	return r.certifyFor(serial, DefaultLimits().MaxCertificateLifetime)
 }
 
 // certifyFor is certify, of a certificate running lifetime.
-func (r *raw) certifyFor(serial uint64, lifetime time.Duration) ssh.Signer {
+func (r *raw) certifyFor(serial uint64, lifetime time.Duration) *signer {
 	r.e.t.Helper()
-	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	work, _ := ssh.NewSignerFromKey(priv)
-	cert, err := protocol.NewCertificate(r.id, r.signer, work.PublicKey(), serial, r.e.clock.Now(), lifetime)
+	work := newKey(r.e.t)
+	cert, err := protocol.NewCertificate(r.id, r.signer.key, work.PublicKey(), serial, r.e.clock.Now(), lifetime)
 	if err != nil {
 		r.e.t.Fatal(err)
 	}
-	s, err := cert.Signer(work)
-	if err != nil {
-		r.e.t.Fatal(err)
-	}
+	s := &signer{key: work, cert: cert}
 	r.work[serial] = s
 	return s
 }
@@ -383,46 +418,35 @@ func (r *raw) certified() *raw {
 // under a new certificate of the same serial.
 func (r *raw) prekey(serial uint64, notAfter time.Time, key *age.HybridIdentity) {
 	r.e.t.Helper()
-	signer := r.signer
+	s := r.signer
 	if r.underCertificates {
-		signer = r.certify(serial)
+		s = r.certify(serial)
 	}
-	r.prekeyUnder(signer, serial, notAfter, key)
+	r.prekeyUnder(s, serial, notAfter, key)
 }
 
-// prekeyUnder makes statement serial, signed by signer.
-func (r *raw) prekeyUnder(signer ssh.Signer, serial uint64, notAfter time.Time, key *age.HybridIdentity) {
+// prekeyUnder makes statement serial, signed by s.
+func (r *raw) prekeyUnder(s *signer, serial uint64, notAfter time.Time, key *age.HybridIdentity) {
 	r.e.t.Helper()
-	if signer == nil {
+	if s == nil {
 		r.e.t.Fatalf("statement %d: no signer", serial)
 	}
 	if key == nil {
 		key, _ = age.GenerateHybridIdentity()
 	}
 	r.keys[serial] = key
-	p := &protocol.Prekey{Address: r.id.Address(), Rank: rankOf(signer), Serial: serial, Key: key.Recipient().String(), NotAfter: notAfter}
-	sig, err := protocol.Sign(signer, p.Statement(), protocol.PrekeyNamespace(r.id.Address()))
-	if err != nil {
-		r.e.t.Fatal(err)
-	}
-	r.stmt[serial], r.sig[serial], r.by[serial] = p.Statement(), sig, signer
-}
-
-// rankOf is the rank a signer signs at: a certificate's serial, and 0 for a
-// bare key.
-func rankOf(by ssh.Signer) uint64 {
-	if cert, ok := by.PublicKey().(*ssh.Certificate); ok {
-		return cert.Serial
-	}
-	return 0
+	p := &protocol.Prekey{Address: r.id.Address(), Rank: s.rank(), Serial: serial, Key: key.Recipient().String(), NotAfter: notAfter}
+	r.stmt[serial], r.sig[serial], r.by[serial] = p.Statement(), s.sign(r.e.t, p.Statement()), s
 }
 
 func (r *raw) registration(serial uint64) protocol.RegisterRequest {
-	return protocol.RegisterRequest{Identity: r.id.Document(), Prekey: r.stmt[serial], PrekeySignature: r.sig[serial]}
+	cert, certSig := r.by[serial].certificate()
+	return protocol.RegisterRequest{Identity: r.id.Document(), Prekey: r.stmt[serial], PrekeySignature: r.sig[serial], Certificate: cert, CertificateSignature: certSig}
 }
 
 func (r *raw) upload(serial uint64) protocol.PrekeyRequest {
-	return protocol.PrekeyRequest{Prekey: r.stmt[serial], PrekeySignature: r.sig[serial]}
+	cert, certSig := r.by[serial].certificate()
+	return protocol.PrekeyRequest{Prekey: r.stmt[serial], PrekeySignature: r.sig[serial], Certificate: cert, CertificateSignature: certSig}
 }
 
 // pass is a new pass by the signer of statement serial, or, where the
@@ -469,16 +493,14 @@ func (r *raw) registerCertified(d time.Duration) uint64 {
 	return 2
 }
 
-// A signature is in its one form (PROTOCOL.md §3.2), the bytes the Go client
-// and ssh-keygen -Y sign write, and at most protocol.MaxSignature bytes, which
-// is refused before it is parsed; it is kept and served byte for byte as it
-// was sent (§13). A byte after its END line, or a signature of MaxSignature
-// and one bytes, is invalid_key at a registration and at a renewal. A pass is
-// at most protocol.MaxPassAuthorization. A certificate with an extension or a
-// critical option is not in a certificate's one form, and is refused for that
-// though the signature under it is within MaxSignature: a statement under one
-// is invalid_key, and a pass under one, never the mailbox's current
-// certificate, certificate_superseded.
+// A signature is exactly protocol.SignatureSize bytes, an ML-DSA-87
+// signature's (PROTOCOL.md §3.2), and is kept and served byte for byte as it
+// was sent (§13). One a byte longer or a byte shorter is invalid_key at a
+// registration and at a renewal. A pass is at most
+// protocol.MaxPassAuthorization. A certificate statement not in its form, a
+// line more or a CR in it, is refused for that though the identity signed
+// it: a statement under one is invalid_key, and a pass naming its serial,
+// never the mailbox's current certificate's, certificate_superseded.
 func TestASignatureIsBounded(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, relaxed())
@@ -486,20 +508,19 @@ func TestASignatureIsBounded(t *testing.T) {
 
 	r := e.raw().certified()
 	r.prekey(2, now.Add(protocol.PrekeyLifetime), nil)
-	if n := len(r.sig[2]); n > protocol.MaxSignature {
-		t.Fatalf("a statement under a certificate in its one form is %d bytes, over MaxSignature %d", n, protocol.MaxSignature)
+	if n := len(r.sig[2]); n != protocol.SignatureSize {
+		t.Fatalf("a statement's signature is %d bytes, want %d", n, protocol.SignatureSize)
 	}
 	e.want(e.do("PUT", r.path(""), r.registration(2), r.pass(2)), 201, "")
 	var got protocol.MailboxResponse
-	if err := json.Unmarshal(e.do("GET", r.path(""), nil, "").body, &got); err != nil || !bytes.Equal(got.PrekeySignature, r.sig[2]) {
-		t.Errorf("the signature is not served as it was sent: %v", err)
+	if err := json.Unmarshal(e.do("GET", r.path(""), nil, "").body, &got); err != nil || !bytes.Equal(got.PrekeySignature, r.sig[2]) ||
+		!bytes.Equal(got.Certificate, r.work[2].cert.Statement()) || !bytes.Equal(got.CertificateSignature, r.work[2].cert.Signature()) {
+		t.Errorf("the signature and the certificate are not served as they were sent: %v", err)
 	}
 
 	for name, more := range map[string]func([]byte) []byte{
-		"a byte after its END line": func(s []byte) []byte { return append(append([]byte{}, s...), '\n') },
-		"MaxSignature and one bytes": func(s []byte) []byte {
-			return append(append([]byte{}, s...), bytes.Repeat([]byte{'.'}, protocol.MaxSignature+1-len(s))...)
-		},
+		"a byte more":  func(s []byte) []byte { return append(append([]byte{}, s...), 0) },
+		"a byte fewer": func(s []byte) []byte { return append([]byte{}, s[:len(s)-1]...) },
 	} {
 		over := e.raw()
 		over.prekey(1, now.Add(protocol.PrekeyLifetime), nil)
@@ -514,28 +535,18 @@ func TestASignatureIsBounded(t *testing.T) {
 		e.want(e.do("PUT", r.path("/prekey"), r.upload(3), r.pass(3)), 400, protocol.CodeInvalidKey)
 	}
 
-	for name, with := range map[string]func(*ssh.Certificate){
-		"an extension":      func(c *ssh.Certificate) { c.Extensions = map[string]string{"permit-pty": ""} },
-		"a critical option": func(c *ssh.Certificate) { c.CriticalOptions = map[string]string{"force-command": "/bin/true"} },
+	for name, with := range map[string]func([]byte) []byte{
+		"a line more": func(c []byte) []byte { return append(append([]byte{}, c...), "more\n"...) },
+		"a CR":        func(c []byte) []byte { return bytes.Replace(c, []byte("\n"), []byte("\r\n"), 1) },
 	} {
-		_, priv, _ := ed25519.GenerateKey(rand.Reader)
-		work, _ := ssh.NewSignerFromKey(priv)
-		c := &ssh.Certificate{Key: work.PublicKey(), Serial: 5, CertType: ssh.UserCert, KeyId: protocol.CertificateKeyID,
-			ValidPrincipals: []string{r.id.Address().String()}, ValidAfter: uint64(now.Add(-time.Hour).Unix()), ValidBefore: uint64(now.Add(24 * time.Hour).Unix())} //nolint:gosec // a test clock
-		with(c)
-		if err := c.SignCert(rand.Reader, r.signer); err != nil {
-			t.Fatal(err)
-		}
-		under, err := ssh.NewCertSigner(c, work)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.prekeyUnder(under, 4, now.Add(protocol.PrekeyLifetime), nil)
-		if n := len(r.sig[4]); n > protocol.MaxSignature {
-			t.Fatalf("a certificate with %s: a statement under it is %d bytes, over MaxSignature %d: refused for its length, not its certificate's form", name, n, protocol.MaxSignature)
-		}
+		s := r.certify(5)
+		statement := with(s.cert.Statement())
+		sig := r.signer.sign(t, statement)
+		r.prekeyUnder(s, 4, now.Add(protocol.PrekeyLifetime), nil)
+		up := r.upload(4)
+		up.Certificate, up.CertificateSignature = statement, sig
 		t.Logf("a certificate with %s", name)
-		e.want(e.do("PUT", r.path("/prekey"), r.upload(4), r.pass(4)), 400, protocol.CodeInvalidKey)
+		e.want(e.do("PUT", r.path("/prekey"), up, r.pass(4)), 400, protocol.CodeInvalidKey)
 		e.wantNotCurrent(e.do("GET", r.path("/messages"), nil, r.pass(4)), 2)
 	}
 
@@ -552,13 +563,9 @@ func TestAPrekeyOfAnotherTypeIsBadKey(t *testing.T) {
 	unknown := strings.Split(string(clientFile(t, "testdata/vectors/prekey/unsupported-type.txt")), "\n")[4]
 	for _, key := range []string{x25519.Recipient().String(), unknown} {
 		other := func(r *raw, serial uint64) {
-			signer := r.certify(serial)
-			p := &protocol.Prekey{Address: r.id.Address(), Rank: rankOf(signer), Serial: serial, Key: key, NotAfter: e.clock.Now().Add(protocol.PrekeyLifetime)}
-			sig, err := protocol.Sign(signer, p.Statement(), protocol.PrekeyNamespace(r.id.Address()))
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.stmt[serial], r.sig[serial] = p.Statement(), sig
+			s := r.certify(serial)
+			p := &protocol.Prekey{Address: r.id.Address(), Rank: s.rank(), Serial: serial, Key: key, NotAfter: e.clock.Now().Add(protocol.PrekeyLifetime)}
+			r.stmt[serial], r.sig[serial], r.by[serial] = p.Statement(), s.sign(t, p.Statement()), s
 		}
 		fresh := e.raw()
 		other(fresh, 1)
@@ -613,38 +620,48 @@ func TestRegistration(t *testing.T) {
 	other := e.raw()
 	e.want(e.do("PUT", other.path(""), reg, pass), 400, protocol.CodeIdentityMismatch)
 
-	// A document that hashes to its address but breaks the grammar.
-	commented := append(bytes.TrimSuffix(r.id.Document(), []byte("\n")), []byte(" comment\n")...)
-	h := protocol.AddressOf(commented)
-	e.want(e.do("PUT", "/v1/"+h.String(), protocol.RegisterRequest{Identity: commented, Prekey: reg.Prekey, PrekeySignature: reg.PrekeySignature}, pass), 400, protocol.CodeIdentityMismatch)
+	// A document that hashes to its address but breaks its form.
+	after := append(r.id.Document(), 0)
+	h := protocol.AddressOf(after)
+	e.want(e.do("PUT", "/v1/"+h.String(), protocol.RegisterRequest{Identity: after, Prekey: reg.Prekey, PrekeySignature: reg.PrekeySignature}, pass), 400, protocol.CodeIdentityMismatch)
 
-	// A small-order key: the grammar holds, the key check fails.
-	small := clientFile(t, "testdata/vectors/identity/small-order-1.doc")
-	h = protocol.AddressOf(small)
-	e.want(e.do("PUT", "/v1/"+h.String(), protocol.RegisterRequest{Identity: small, Prekey: reg.Prekey, PrekeySignature: reg.PrekeySignature}, pass), 400, protocol.CodeInvalidKey)
+	// A certificate with no identity's signature beside it, or the signature
+	// with no certificate, is a body missing a member (PROTOCOL.md §11.7
+	// step 2), whichever signer the statement names.
+	c := r.certify(7)
+	for member, req := range map[string]protocol.RegisterRequest{
+		"certificate_signature": {Identity: reg.Identity, Prekey: reg.Prekey, PrekeySignature: reg.PrekeySignature, Certificate: c.cert.Statement()},
+		"certificate":           {Identity: reg.Identity, Prekey: reg.Prekey, PrekeySignature: reg.PrekeySignature, CertificateSignature: c.cert.Signature()},
+	} {
+		got := e.do("PUT", r.path(""), req, pass)
+		if got.status != 400 || got.code() != protocol.CodeInvalidRequest || got.problem().Member != member {
+			t.Errorf("no %s: %d %s naming %q", member, got.status, got.code(), got.problem().Member)
+		}
+	}
 
-	// A prekey statement signed by another identity; one under a
-	// certificate of the identity's own key, the identity's signature
-	// wrapped in a certificate (PROTOCOL.md §5); one a working key signed
-	// with no certificate; one valid for too long; one expired.
+	// A prekey statement signed by another identity; one of rank 0 with a
+	// certificate beside it; one of a certificate's rank with none beside it;
+	// one under a certificate of the identity's own key, the identity's
+	// signature dressed as a working key's (PROTOCOL.md §7); one a working key
+	// signed with no certificate; one valid for too long; one expired.
 	other.prekey(1, now.Add(protocol.MaxPrekeyLifetime), nil)
 	e.want(e.do("PUT", r.path(""), protocol.RegisterRequest{Identity: reg.Identity, Prekey: reg.Prekey, PrekeySignature: other.sig[1]}, pass), 400, protocol.CodeInvalidKey)
-	unix := uint64(now.Unix()) //nolint:gosec // a test clock
-	ofItself := &ssh.Certificate{Key: r.signer.PublicKey(), Serial: 7, CertType: ssh.UserCert, KeyId: protocol.CertificateKeyID,
-		ValidPrincipals: []string{r.id.Address().String()}, ValidAfter: unix - 3600, ValidBefore: unix + 86400}
-	if err := ofItself.SignCert(rand.Reader, r.signer); err != nil {
-		t.Fatal(err)
-	}
-	wrapped, err := ssh.NewCertSigner(ofItself, r.signer)
+	beside := reg
+	beside.Certificate, beside.CertificateSignature = c.cert.Statement(), c.cert.Signature()
+	e.want(e.do("PUT", r.path(""), beside, pass), 400, protocol.CodeInvalidKey)
+	r.prekeyUnder(c, 8, now.Add(protocol.MaxPrekeyLifetime), nil)
+	alone := r.registration(8)
+	alone.Certificate, alone.CertificateSignature = nil, nil
+	e.want(e.do("PUT", r.path(""), alone, r.pass(8)), 400, protocol.CodeInvalidKey)
+	ofItself, err := protocol.NewCertificateStatement(r.id.Address(), r.signer.key.PublicKey(), 7, now, time.Hour*24)
 	if err != nil {
 		t.Fatal(err)
 	}
-	byWrapped, _ := protocol.Sign(wrapped, reg.Prekey, protocol.PrekeyNamespace(r.id.Address()))
-	e.want(e.do("PUT", r.path(""), protocol.RegisterRequest{Identity: reg.Identity, Prekey: reg.Prekey, PrekeySignature: byWrapped}, pass), 400, protocol.CodeInvalidKey)
-	_, bare, _ := ed25519.GenerateKey(rand.Reader)
-	bareSigner, _ := ssh.NewSignerFromKey(bare)
-	byBare, _ := protocol.Sign(bareSigner, reg.Prekey, protocol.PrekeyNamespace(r.id.Address()))
-	e.want(e.do("PUT", r.path(""), protocol.RegisterRequest{Identity: reg.Identity, Prekey: reg.Prekey, PrekeySignature: byBare}, pass), 400, protocol.CodeInvalidKey)
+	p7 := &protocol.Prekey{Address: r.id.Address(), Rank: 7, Serial: 1, Key: r.keys[1].Recipient().String(), NotAfter: now.Add(time.Hour)}
+	e.want(e.do("PUT", r.path(""), protocol.RegisterRequest{Identity: reg.Identity, Prekey: p7.Statement(), PrekeySignature: r.signer.sign(t, p7.Statement()),
+		Certificate: ofItself, CertificateSignature: r.signer.sign(t, ofItself)}, pass), 400, protocol.CodeInvalidKey)
+	bare := &signer{key: newKey(t)}
+	e.want(e.do("PUT", r.path(""), protocol.RegisterRequest{Identity: reg.Identity, Prekey: reg.Prekey, PrekeySignature: bare.sign(t, reg.Prekey)}, pass), 400, protocol.CodeInvalidKey)
 	long := e.raw()
 	long.prekey(1, now.Add(protocol.MaxPrekeyLifetime+time.Second), nil)
 	e.want(e.do("PUT", long.path(""), long.registration(1), long.pass(1)), 400, protocol.CodeInvalidValidityPeriod)
@@ -756,7 +773,7 @@ func TestARegistrationOfARegisteredMailboxIsAnsweredFromItsRecordFirst(t *testin
 
 			e.want(e.do("PUT", r.path("/revocation"), r.certs(3), ""), 200, "")
 			e.want(e.do("PUT", r.path(""), r.registration(3), ""), 401, protocol.CodeCertificateRevoked)
-			rev, err := protocol.SignRevocation(r.signer, r.id.Address())
+			rev, err := protocol.SignRevocation(r.signer.key, r.id.Address())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1091,11 +1108,8 @@ func TestTheServerReadsItsHostAsAServerName(t *testing.T) {
 	carrying := func(name string) string {
 		clk.Add(time.Second)
 		notAfter := clk.Now().Add(protocol.PassLifetime)
-		sig, err := protocol.Sign(r.by[1], protocol.PassStatement(r.id.Address(), name, notAfter), protocol.PassNamespace(r.id.Address()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return fmt.Sprintf(`%s address="%s", not_after="%s", signature="%s"`, protocol.PassScheme, r.id.Address(), notAfter.UTC().Format(protocol.TimeLayout), base64.StdEncoding.EncodeToString(sig))
+		sig := r.by[1].sign(t, protocol.PassStatement(r.id.Address(), 0, name, notAfter))
+		return fmt.Sprintf(`%s address="%s", rank="0", not_after="%s", signature="%s"`, protocol.PassScheme, r.id.Address(), notAfter.UTC().Format(protocol.TimeLayout), base64.StdEncoding.EncodeToString(sig))
 	}
 	e.want(e.doAs("mail.example:443", "PUT", r.path(""), r.registration(1), carrying("mail.example:443")), 401, protocol.CodeInvalidPass)
 	e.want(e.doAs("mail.example:443", "PUT", r.path(""), r.registration(1), pass("mail.example")), 201, "")
@@ -1112,48 +1126,37 @@ func TestTheServerReadsItsHostAsAServerName(t *testing.T) {
 }
 
 // A statement names its signer's rank, and any other makes it invalid
-// (PROTOCOL.md §6), at a registration and at a renewal. SSHSIG signs no signing
-// key, so a statement signed under one certificate of a working key verifies
-// under a later certificate of that key, and its order reads above the one it
-// was signed below: its rank line is what refuses it.
+// (PROTOCOL.md §5.2, §6), at a registration and at a renewal: a statement
+// signed under one certificate of a working key, carried beside a later
+// certificate of that key, verifies under the later one's key, and its
+// rank line is what refuses it.
 func TestAStatementNamesItsSignersRank(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, relaxed())
 	r := e.raw()
 	addr := r.id.Address()
-	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	work, _ := ssh.NewSignerFromKey(priv)
-	under := func(serial uint64) ssh.Signer {
-		cert, err := protocol.NewCertificate(r.id, r.signer, work.PublicKey(), serial, e.clock.Now(), DefaultLimits().MaxCertificateLifetime)
+	work := newKey(t)
+	under := func(serial uint64) *signer {
+		cert, err := protocol.NewCertificate(r.id, r.signer.key, work.PublicKey(), serial, e.clock.Now(), DefaultLimits().MaxCertificateLifetime)
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := cert.Signer(work)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
+		return &signer{key: work, cert: cert}
 	}
 	first, later := under(1000), under(2000)
 	statement := func(rank, serial uint64) *protocol.Prekey {
 		key, _ := age.GenerateHybridIdentity()
 		return &protocol.Prekey{Address: addr, Rank: rank, Serial: serial, Key: key.Recipient().String(), NotAfter: e.clock.Now().Add(time.Hour)}
 	}
-	signed := func(p *protocol.Prekey, by ssh.Signer) (st, sig []byte) {
-		sig, err := protocol.Sign(by, p.Statement(), protocol.PrekeyNamespace(addr))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return p.Statement(), sig
-	}
-	register := func(p *protocol.Prekey, by ssh.Signer) reply {
-		st, sig := signed(p, by)
-		return e.do("PUT", r.path(""), protocol.RegisterRequest{Identity: r.id.Document(), Prekey: st, PrekeySignature: sig}, e.passFor(by, addr, e.name()))
+	register := func(p *protocol.Prekey, by *signer) reply {
+		cert, certSig := by.certificate()
+		return e.do("PUT", r.path(""), protocol.RegisterRequest{Identity: r.id.Document(), Prekey: p.Statement(), PrekeySignature: by.sign(t, p.Statement()),
+			Certificate: cert, CertificateSignature: certSig}, e.passFor(r.signer, addr, e.name()))
 	}
 	for _, c := range []struct {
 		what string
 		rank uint64
-		by   ssh.Signer
+		by   *signer
 	}{
 		{"the identity, naming a certificate's rank", 1000, r.signer},
 		{"a certificate, naming 0", 0, first},
@@ -1166,9 +1169,10 @@ func TestAStatementNamesItsSignersRank(t *testing.T) {
 	}
 	old := statement(1000, 1)
 	e.want(register(old, first), http.StatusCreated, "")
-	upload := func(p *protocol.Prekey, by ssh.Signer) reply {
-		st, sig := signed(p, by)
-		return e.do("PUT", r.path("/prekey"), protocol.PrekeyRequest{Prekey: st, PrekeySignature: sig}, e.passFor(r.signer, addr, e.name()))
+	upload := func(p *protocol.Prekey, by *signer) reply {
+		cert, certSig := by.certificate()
+		return e.do("PUT", r.path("/prekey"), protocol.PrekeyRequest{Prekey: p.Statement(), PrekeySignature: by.sign(t, p.Statement()),
+			Certificate: cert, CertificateSignature: certSig}, e.passFor(r.signer, addr, e.name()))
 	}
 	e.want(upload(old, later), http.StatusBadRequest, protocol.CodeInvalidKey)
 	e.want(upload(statement(2000, 1), later), http.StatusOK, "")
@@ -1403,7 +1407,7 @@ func TestSendPipeline(t *testing.T) {
 	// A pass that is not the mailbox's it names: under a certificate the server
 	// never saw, and with its signature changed.
 	other := e.raw()
-	other.signer, other.id = signer(t, a), a.Identity()
+	other.signer, other.id = identityOf(t, a), a.Identity()
 	e.want(e.do("POST", to+"/messages", ok, e.passFor(other.certify(7), a.Address(), e.name())), 401, protocol.CodeCertificateSuperseded)
 	e.clock.Add(-protocol.PassLifetime)
 	ranOut := e.pass(a)

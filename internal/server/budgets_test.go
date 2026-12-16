@@ -427,7 +427,7 @@ func TestARegistrationsReadIsCountedAsWhatItFinds(t *testing.T) {
 	mailbox, gone := fresh(), fresh()
 	e.want(register(mailbox), http.StatusCreated, "") // the first of the two
 	e.want(call("192.0.2.70", "PUT", gone.path(""), gone.registration(1), gone.pass(1)), http.StatusCreated, "")
-	rev, err := protocol.SignRevocation(gone.signer, gone.id.Address())
+	rev, err := protocol.SignRevocation(gone.signer.key, gone.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -589,7 +589,7 @@ func TestTheIdentitysActsAreCountedApart(t *testing.T) {
 	e.want(e.do("PUT", r.path("/prekey"), r.upload(6), r.pass(6)), http.StatusOK, "") // replaces certificate 5, which is revoked
 	r.prekey(8, until, nil)
 	e.limited(e.do("PUT", r.path("/prekey"), r.upload(8), r.pass(8)), protocol.QuotaCertificates) // 6 is not revoked
-	rev, err := protocol.SignRevocation(r.signer, r.id.Address())
+	rev, err := protocol.SignRevocation(r.signer.key, r.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -674,7 +674,7 @@ func TestANewPassReservesNoMiss(t *testing.T) {
 	runOut := r.pass(1)
 	e.clock.Add(time.Hour)
 	r.prekey(2, e.clock.Now().Add(2*protocol.MaxPrekeyLifetime), nil) // past what the server takes
-	sig, err := protocol.SignRevocation(other.signer, r.id.Address())
+	sig, err := protocol.SignRevocation(other.signer.key, r.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -689,7 +689,7 @@ func TestANewPassReservesNoMiss(t *testing.T) {
 	e.want(e.do(http.MethodGet, list, nil, r.pass(1)), http.StatusOK, "")
 	r.prekey(3, e.clock.Now().Add(protocol.MaxPrekeyLifetime), nil)
 	e.want(e.do("PUT", r.path("/prekey"), r.upload(3), r.pass(1)), http.StatusOK, "")
-	sig, err = protocol.SignRevocation(r.signer, r.id.Address())
+	sig, err = protocol.SignRevocation(r.signer.key, r.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}

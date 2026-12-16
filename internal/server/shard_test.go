@@ -251,7 +251,7 @@ func TestTwoShardsBehindAProxy(t *testing.T) {
 	// A call for a's mailbox sent to b's process is refused there, and
 	// counted: the proxy, not the mailbox, is wrong.
 	wrong := &env{t: t, clock: s.clock, srv: s.procs[1].srv}
-	r := wrong.do(http.MethodGet, "/v1/"+a.Address().String()+"/messages", nil, wrong.passFor(signer(t, a), a.Address(), e.name()))
+	r := wrong.do(http.MethodGet, "/v1/"+a.Address().String()+"/messages", nil, wrong.passFor(identityOf(t, a), a.Address(), e.name()))
 	wrong.want(r, http.StatusServiceUnavailable, protocol.CodeUnavailable)
 	if r.header.Get("Retry-After") == "" {
 		t.Error("a misrouted call's 503 has no Retry-After")

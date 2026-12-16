@@ -10,15 +10,12 @@ package server
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // A statement under a certificate is taken with no revocation of
@@ -178,22 +175,18 @@ func TestTheIdentityIsNeverListedRevoked(t *testing.T) {
 
 // certAt is a certificate of r's identity for a new working key, of serial,
 // valid from after to before, as the signer of its signatures.
-func certAt(t *testing.T, r *raw, serial uint64, after, before time.Time) ssh.Signer {
+func certAt(t *testing.T, r *raw, serial uint64, after, before time.Time) *signer {
 	t.Helper()
-	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	work, err := ssh.NewSignerFromKey(priv)
+	work := newKey(t)
+	statement, err := protocol.CertificateStatement(r.id.Address(), serial, after, before, work.PublicKey())
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &ssh.Certificate{Key: work.PublicKey(), Serial: serial, CertType: ssh.UserCert, KeyId: protocol.CertificateKeyID,
-		ValidPrincipals: []string{r.id.Address().String()}, ValidAfter: uint64(after.Unix()), ValidBefore: uint64(before.Unix())} //nolint:gosec // a test clock
-	if err := c.SignCert(rand.Reader, r.signer); err != nil {
-		t.Fatal(err)
-	}
-	s, err := ssh.NewCertSigner(c, work)
+	cert, err := protocol.CheckCertificateRecord(r.id, statement, r.signer.sign(t, statement))
 	if err != nil {
 		t.Fatal(err)
 	}
+	s := &signer{key: work, cert: cert}
 	r.work[serial] = s
 	return s
 }

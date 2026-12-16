@@ -75,16 +75,16 @@ func TestRevokedCertificates(t *testing.T) {
 
 	// What is not a revocation of this mailbox's certificates, each of it well
 	// signed by someone.
-	byWork, err := protocol.Sign(work, good.RevokedCertificates, protocol.RevokedCertsNamespace(r.id.Address()))
+	byWork, err := protocol.Sign(work.key, good.RevokedCertificates)
 	if err != nil {
 		t.Fatal(err)
 	}
 	blank := append(bytes.Clone(good.RevokedCertificates), '\n')
-	blankSig, err := protocol.Sign(r.signer, blank, protocol.RevokedCertsNamespace(r.id.Address()))
+	blankSig, err := protocol.Sign(r.signer.key, blank)
 	if err != nil {
 		t.Fatal(err)
 	}
-	asRevocation, err := protocol.Sign(r.signer, good.RevokedCertificates, protocol.RevokeNamespace(r.id.Address()))
+	asRevocation, err := protocol.Sign(r.signer.key, good.RevokedCertificates)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestRevokedCertificates(t *testing.T) {
 	// good revocation of certificates with what is not a revocation of the
 	// address changes nothing.
 	both := other.certs(1)
-	if both.Revocation, err = protocol.SignRevocation(other.signer, other.id.Address()); err != nil {
+	if both.Revocation, err = protocol.SignRevocation(other.signer.key, other.id.Address()); err != nil {
 		t.Fatal(err)
 	}
 	halfList := both
@@ -313,8 +313,8 @@ func TestTheClientRevokesItsEarlierCertificates(t *testing.T) {
 	// highest serial there is, is refused too.
 	e.wantNotCurrent(e.do("GET", "/v1/"+a.Address().String()+"/messages", nil, old), second)
 	key, _ := age.GenerateHybridIdentity()
-	top := &protocol.Prekey{Address: a.Address(), Rank: rankOf(taken), Serial: protocol.MaxSerial, Key: key.Recipient().String(), NotAfter: e.clock.Now().Add(time.Hour)}
-	sig, err := protocol.Sign(taken, top.Statement(), protocol.PrekeyNamespace(a.Address()))
+	top := &protocol.Prekey{Address: a.Address(), Rank: taken.rank(), Serial: protocol.MaxSerial, Key: key.Recipient().String(), NotAfter: e.clock.Now().Add(time.Hour)}
+	sig, err := protocol.Sign(taken.key, top.Statement())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,8 +343,8 @@ func TestAPrekeyAtTheHighestSerialDoesNotEndTheAddress(t *testing.T) {
 	taken := worker(t, a)
 	_, first := e.numbers(a.Address())
 	key, _ := age.GenerateHybridIdentity()
-	top := &protocol.Prekey{Address: a.Address(), Rank: rankOf(taken), Serial: protocol.MaxSerial, Key: key.Recipient().String(), NotAfter: e.clock.Now().Add(time.Hour)}
-	sig, err := protocol.Sign(taken, top.Statement(), protocol.PrekeyNamespace(a.Address()))
+	top := &protocol.Prekey{Address: a.Address(), Rank: taken.rank(), Serial: protocol.MaxSerial, Key: key.Recipient().String(), NotAfter: e.clock.Now().Add(time.Hour)}
+	sig, err := protocol.Sign(taken.key, top.Statement())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,8 +472,8 @@ func TestTheRemedyRenewsWhenATakerSpentTheDaysRenewals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p := &protocol.Prekey{Address: a.Address(), Rank: rankOf(taken), Serial: serial, Key: key.Recipient().String(), NotAfter: e.clock.Now().Add(time.Hour)}
-		sig, err := protocol.Sign(taken, p.Statement(), protocol.PrekeyNamespace(a.Address()))
+		p := &protocol.Prekey{Address: a.Address(), Rank: taken.rank(), Serial: serial, Key: key.Recipient().String(), NotAfter: e.clock.Now().Add(time.Hour)}
+		sig, err := protocol.Sign(taken.key, p.Statement())
 		if err != nil {
 			t.Fatal(err)
 		}

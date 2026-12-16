@@ -73,7 +73,7 @@ func TestEveryCallAboutAMailboxAnswersItsStateBeforeItsPass(t *testing.T) {
 		}
 	})
 	revoked, revokedPass := made(func(r *raw) {
-		rev, err := protocol.SignRevocation(r.signer, r.id.Address())
+		rev, err := protocol.SignRevocation(r.signer.key, r.id.Address())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -399,7 +399,7 @@ func TestARetryIsAnsweredFromWhatIsKeptWhateverItWouldMakeNew(t *testing.T) {
 			if slices.ContainsFunc(spent, func(n string) bool { return n != string(protocol.QuotaCertificateRevocations) }) {
 				r, other := e.raw(), e.raw()
 				revocation := func(r *raw) protocol.Revocations {
-					rev, err := protocol.SignRevocation(r.signer, r.id.Address())
+					rev, err := protocol.SignRevocation(r.signer.key, r.id.Address())
 					if err != nil {
 						e.t.Fatal(err)
 					}

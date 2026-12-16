@@ -136,7 +136,7 @@ func TestASenderRevokedDuringItsSendIsRefused(t *testing.T) {
 	s := &revokedBetween{}
 	e := newEnv(t, relaxed(), func(c *Config) { s.Store, c.Store = c.Store, s })
 	to, from := e.raw().register(protocol.MaxPrekeyLifetime), e.raw().register(protocol.MaxPrekeyLifetime)
-	sig, err := protocol.SignRevocation(from.signer, from.id.Address())
+	sig, err := protocol.SignRevocation(from.signer.key, from.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -579,7 +579,7 @@ func TestAPanicInEachSingleFlightEndsOnlyItsCalls(t *testing.T) {
 
 	mailbox := api.raw().register(protocol.MaxPrekeyLifetime)
 	api.want(api.sendTo(mailbox, 1, from, 1), http.StatusCreated, "")
-	sig, err := protocol.SignRevocation(mailbox.signer, mailbox.id.Address())
+	sig, err := protocol.SignRevocation(mailbox.signer.key, mailbox.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -626,7 +626,7 @@ func TestASenderChangedBetweenItsPassAndItsRecordIsRefused(t *testing.T) {
 	}{
 		{"revoked", http.StatusForbidden, protocol.CodeSenderRevoked, func(s *changedBetween, from *raw) func(context.Context) error {
 			return func(ctx context.Context) error {
-				sig, err := protocol.SignRevocation(from.signer, from.id.Address())
+				sig, err := protocol.SignRevocation(from.signer.key, from.id.Address())
 				if err != nil {
 					return err
 				}

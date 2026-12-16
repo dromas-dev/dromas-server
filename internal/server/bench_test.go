@@ -10,8 +10,6 @@ package server
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +20,6 @@ import (
 
 	"filippo.io/age"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // polledMailbox is a mailbox registered through the handler of a server on the
@@ -42,49 +39,30 @@ func polledMailbox(tb testing.TB) (http.Handler, Store, protocol.Address, func()
 	calls := func() int64 { return reads.Load() + f.wrote.Load() }
 	h := New(Config{Store: s, Limits: relaxed(), Now: time.Now, Ready: s.Ready}).Handler()
 	now := time.Now()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	identity := newKey(tb)
+	id, err := protocol.NewIdentity(identity.PublicKey())
 	if err != nil {
 		tb.Fatal(err)
 	}
-	signer, err := ssh.NewSignerFromKey(priv)
+	work := newKey(tb)
+	cert, err := protocol.NewCertificate(id, identity, work.PublicKey(), 1, now, DefaultLimits().MaxCertificateLifetime)
 	if err != nil {
 		tb.Fatal(err)
 	}
-	id, err := protocol.NewIdentity(pub)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	_, wpriv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	work, err := ssh.NewSignerFromKey(wpriv)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	cert, err := protocol.NewCertificate(id, signer, work.PublicKey(), 1, now, DefaultLimits().MaxCertificateLifetime)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	under, err := cert.Signer(work)
-	if err != nil {
-		tb.Fatal(err)
-	}
+	under := &signer{key: work, cert: cert}
 	key, err := age.GenerateHybridIdentity()
 	if err != nil {
 		tb.Fatal(err)
 	}
 	a := id.Address()
-	p := &protocol.Prekey{Address: a, Rank: rankOf(under), Serial: 1, Key: key.Recipient().String(), NotAfter: now.Add(protocol.MaxPrekeyLifetime)}
-	sig, err := protocol.Sign(under, p.Statement(), protocol.PrekeyNamespace(a))
+	p := &protocol.Prekey{Address: a, Rank: under.rank(), Serial: 1, Key: key.Recipient().String(), NotAfter: now.Add(protocol.MaxPrekeyLifetime)}
+	sig := under.sign(tb, p.Statement())
+	pass, _, err := protocol.NewPass(under.key, a, under.rank(), "example.com", now)
 	if err != nil {
 		tb.Fatal(err)
 	}
-	pass, _, err := protocol.NewPass(under, a, "example.com", now)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	body, err := json.Marshal(protocol.RegisterRequest{Identity: id.Document(), Prekey: p.Statement(), PrekeySignature: sig})
+	body, err := json.Marshal(protocol.RegisterRequest{Identity: id.Document(), Prekey: p.Statement(), PrekeySignature: sig,
+		Certificate: cert.Statement(), CertificateSignature: cert.Signature()})
 	if err != nil {
 		tb.Fatal(err)
 	}

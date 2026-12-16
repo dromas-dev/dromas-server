@@ -439,7 +439,7 @@ func TestAFalsePreconditionIsACallThatDoesNothingElse(t *testing.T) {
 			{"the address's, with its certificates revoked", true, none, func(e *env) (call, string) {
 				r := live(e)
 				e.want(e.do("PUT", r.path("/revocation"), r.certs(1), ""), http.StatusOK, "")
-				rev, err := protocol.SignRevocation(r.signer, r.id.Address())
+				rev, err := protocol.SignRevocation(r.signer.key, r.id.Address())
 				if err != nil {
 					e.t.Fatal(err)
 				}

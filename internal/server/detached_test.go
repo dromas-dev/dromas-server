@@ -165,7 +165,7 @@ func TestAMessageSentAroundARevocationDoesNotOutliveIt(t *testing.T) {
 	sent := make(chan reply, 1)
 	go func() { sent <- e.sendTo(owner, 1, from, 1) }()
 	<-writing
-	sig, err := protocol.SignRevocation(owner.signer, owner.id.Address())
+	sig, err := protocol.SignRevocation(owner.signer.key, owner.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}

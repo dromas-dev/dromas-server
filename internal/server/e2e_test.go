@@ -19,7 +19,6 @@ import (
 	"github.com/dromas-dev/dromas-client/api/apitest"
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // clock is a settable clock shared by the server and the clients.
@@ -201,19 +200,19 @@ func bodyOf(t *testing.T, d client.Delivery) string {
 	return s
 }
 
-// signer loads a mailbox's identity key from its state directory, as an operator
-// who stole it, or a test, would.
-func signer(t *testing.T, b *client.Mailbox) ssh.Signer {
+// identityOf loads a mailbox's identity key from its state directory, as an
+// operator who stole it, or a test, would.
+func identityOf(t *testing.T, b *client.Mailbox) *signer {
 	t.Helper()
 	k, err := os.ReadFile(filepath.Join(b.Dir(), "identity"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := ssh.ParsePrivateKey(k)
+	key, err := protocol.ParseKey(k)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s
+	return &signer{key: key}
 }
 
 func TestEndToEnd(t *testing.T) {

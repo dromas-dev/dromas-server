@@ -125,7 +125,7 @@ func (r *raw) certs(through uint64) protocol.Revocations {
 	if err != nil {
 		r.e.t.Fatal(err)
 	}
-	sig, err := protocol.SignRevokedCertificates(r.signer, l)
+	sig, err := protocol.SignRevokedCertificates(r.signer.key, l)
 	if err != nil {
 		r.e.t.Fatal(err)
 	}
