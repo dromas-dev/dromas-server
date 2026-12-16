@@ -483,6 +483,11 @@ func TestPollStaysInMemory(t *testing.T) {
 	if err := e.store.Revoke(ctx, b.Address(), &Revocations{Identity: rv.Identity, Address: rv.Revocation}, ExpectAnything); err != nil {
 		t.Fatal(err)
 	}
+	// The feed's echo of the revocation's raise of the record's rev carries
+	// its out-of-line columns unchanged, and memory forgets the record
+	// (ARCHITECTURE.md § Following the feed): the mailbox is loaded again, as
+	// its next use would, by the test's own reads.
+	steady(t, e.store, b.Address())
 	if cs.calls.Load() != before {
 		t.Fatal("the test's own calls were counted")
 	}
