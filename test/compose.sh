@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # compose.sh — examples/docker-compose.yaml run as README.md's "Run it with Docker Compose" runs it, on this host, with
-# DOMAIN=localhost, whose certificate Caddy makes from its own local authority, every image as the file pins it, and the Go client
-# `dromas` from the dromas-client release this module requires (a go.work, if there is one, swaps in a checkout):
+# DOMAIN=localhost, whose certificate Caddy makes from its own local authority, every image as the file pins it but dromas-server's
+# where DROMAS_SERVER_IMAGE names another (CI's test job names one it builds from the commit under test, as a release builds it), and
+# the Go client `dromas` from the dromas-client release this module requires (a go.work, if there is one, swaps in a checkout):
 #   1. the stack starts from empty volumes: PostgreSQL, the migration, dromas-server and Caddy, each as it should be;
 #   2. a message between two mailboxes through Caddy over TLS, its body under the data volume until it is received;
 #   3. after docker compose down and up, the volumes kept, the same two mailboxes exchange another.
@@ -54,6 +55,7 @@ exchange(){
   [ "$(find "$work/bodies" -type f 2> /dev/null | wc -l)" -eq 0 ] && ok "$1: its body gone once received" || bad "$1: bodies left after the receipt"
 }
 
+echo "dromas-server's image: ${DROMAS_SERVER_IMAGE:-as the file pins it}"
 if up "first start"; then
   for n in a b; do mkdir -p "$work/$n"; box $n init --server https://localhost --ca-file "$work/root.crt" > /dev/null || bad "$n: init"; done
   for n in a b; do [ "$(box $n config | jq -r '.values.server | "\(.value) \(.from)"')" = "https://localhost file" ] || bad "$n: its server is not its config file's https://localhost"; done

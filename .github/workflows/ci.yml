@@ -88,10 +88,23 @@ jobs:
         run: scripts/check.sh full
       - name: compose
         # examples/docker-compose.yaml as README.md's "Run it with Docker Compose"
-        # runs it, every image as the file pins it, with two Go mailboxes from
-        # the client release go.mod requires: test/compose.sh, which a laptop
-        # runs too.
-        run: test/compose.sh
+        # runs it, with two Go mailboxes from the client release go.mod
+        # requires: test/compose.sh, which a laptop runs too. dromas-server's
+        # image is this commit's, built as a release builds it, the Dockerfile
+        # over the static binary in <os>/<arch>/ of its context, for this
+        # runner's architecture; every other image is as the file pins it.
+        env:
+          DROMAS_SERVER_IMAGE: dromas-server:ci
+        run: |
+          arch=$(go env GOARCH)
+          context="$RUNNER_TEMP/image"
+          mkdir -p "$context/linux/$arch"
+          cp Dockerfile "$context/"
+          CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+            -ldflags "-s -w -X github.com/dromas-dev/dromas-server/internal/server.commit=$(git rev-parse HEAD)" \
+            -o "$context/linux/$arch/dromas-server" ./cmd/dromas-server
+          docker build --platform "linux/$arch" -t "$DROMAS_SERVER_IMAGE" "$context"
+          test/compose.sh
 
   lint:
     runs-on: ubuntu-26.04
