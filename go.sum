@@ -64,6 +64,8 @@ github.com/dlclark/regexp2/v2 v2.13.0 h1:sGPfGE1Bx7H3F9vcCdLrKUFvnau7DGiQZxHPQ6r
 github.com/dlclark/regexp2/v2 v2.13.0/go.mod h1:avUrQvPaLz2DrFNHJF0taWAFFX2C1GMSSoeiqFjcBmU=
 github.com/dromas-dev/dromas-client v0.6.15 h1:oyLSW1v34e6dYK+EQbp4uY4Ueu8f8swjemJ9nRSPVtI=
 github.com/dromas-dev/dromas-client v0.6.15/go.mod h1:PX3weecWjfwyoJ/z/MOH7W3AlE30j2/k7sBRjY90OSk=
+github.com/dromas-dev/dromas-client v0.6.16-0.20261216071706-78d2082c8942 h1:z58F6lPLCuGVVV429AyxiNBhZTQt3lwwcQ2pJMQpfjY=
+github.com/dromas-dev/dromas-client v0.6.16-0.20261216071706-78d2082c8942/go.mod h1:bhSRfX7MgWnfYlp2k9zS95TozWvyqeXtglTo51cZs7g=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/frankban/quicktest v1.14.6 h1:7Xjx+VpznH+oBnejlPUj8oUpdxnVs4f8XU8WnHkI4W8=

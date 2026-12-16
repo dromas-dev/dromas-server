@@ -159,7 +159,7 @@ func (s *memBackend) CreateMailbox(_ context.Context, b *Mailbox) error {
 	if rv := s.revocations[b.Addr]; rv != nil && (len(rv.Address) > 0 || b.Rank > 0 && rv.Through >= b.Rank) {
 		return ErrStale // a revocation its checks did not read
 	}
-	if _, err := identityWire(b.Identity); err != nil {
+	if _, err := protocol.ParseIdentity(b.Identity); err != nil {
 		return refused(fmt.Errorf("the identity: %w", err))
 	}
 	rec := storedRecord(b)
