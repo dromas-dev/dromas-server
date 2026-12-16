@@ -132,6 +132,10 @@ func TestALateImageOfADeletedRecordBringsNothingBack(t *testing.T) {
 	r := e.raw().register(protocol.MaxPrekeyLifetime)
 	a := r.id.Address()
 	e.want(e.do("PUT", r.path("/revocation"), r.certs(1), ""), 200, "")
+	// The revocation's echo leaves the record's out-of-line columns
+	// unchanged, and memory forgets the address: it is loaded again once the
+	// echo has come, before the renewal it would otherwise land after.
+	steady(t, e.store, a)
 	r.prekey(2, now.Add(protocol.MaxPrekeyLifetime), nil)
 	e.want(e.do("PUT", r.path("/prekey"), r.upload(2), r.pass(2)), 200, "")
 	late, known := m.Known(a)
