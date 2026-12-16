@@ -119,7 +119,7 @@ EOF
 docker compose up -d
 ```
 
-A client then uses it with `dromas init --server https://dromas.example.com`. Each image is a tag pinned by its digest; `dromas-server`'s tag is a release's version without its `v`, the same in both services that run it, and with a new one `docker compose up -d` runs the migration before the new `dromas-server` starts.
+A client then uses it with `dromas init --server https://dromas.example.com`. Each image is a tag pinned by its digest; `dromas-server`'s tag is a release's version without its `v`, the same in both services that run it, and with a new one `docker compose up -d` runs the migration before the new `dromas-server` starts. `DROMAS_SERVER_IMAGE`, set in the environment or `.env`, runs another `dromas-server` image in both.
 
 ### Several processes: an optional Valkey
 
