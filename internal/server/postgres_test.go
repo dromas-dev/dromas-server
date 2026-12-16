@@ -355,9 +355,24 @@ func sharedEnv(t *testing.T) (*env, *Memory) {
 	return e, e.store.(*Memory)
 }
 
-func (s *Memory) pg() *pgBackend { return s.backend.(*pgBackend) }
+// pg is s's PostgreSQL backend, under the fault injector where a test put one
+// over it (injectFaults).
+func (s *Memory) pg() *pgBackend {
+	b, _ := pgOf(s)
+	return b
+}
 
-// onPg is the store as memory over the PostgreSQL backend, if it is.
+// pgOf is s's PostgreSQL backend, under the fault injector where a test put
+// one over it, if it is on one.
+func pgOf(s *Memory) (*pgBackend, bool) {
+	b := s.backend
+	if f, ok := b.(*faults); ok {
+		b = f.Backend
+	}
+	pg, ok := b.(*pgBackend)
+	return pg, ok
+}
+
 // fed waits until st's feed has applied every change committed before now:
 // the echoes of what the test has written, which, landing during a read,
 // keep that read's fill out of memory and cost the next use a read of its
@@ -403,12 +418,15 @@ func steady(t testing.TB, st Store, mailboxes ...protocol.Address) {
 	}
 }
 
+// onPg is the store as memory over the PostgreSQL backend, if it is, the
+// fault injector between them or not: a test that injects faults waits on
+// its feed as any other does.
 func onPg(st Store) (*Memory, bool) {
 	s, ok := st.(*Memory)
 	if !ok {
 		return nil, false
 	}
-	_, ok = s.backend.(*pgBackend)
+	_, ok = pgOf(s)
 	return s, ok
 }
 
