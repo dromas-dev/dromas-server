@@ -587,6 +587,11 @@ func TestAPanicInEachSingleFlightEndsOnlyItsCalls(t *testing.T) {
 	if err := p.Store.Revoke(context.Background(), mailbox.id.Address(), &Revocations{Identity: mailbox.id.Document(), Address: sig}, ExpectAnything); err != nil {
 		t.Fatal(err)
 	}
+	// The feed's echo of the revocation's raise of the record's rev carries
+	// its out-of-line columns unchanged, and memory forgets the address
+	// (ARCHITECTURE.md § Following the feed): it is loaded again, as a call
+	// with its pass would load it, so that a revocation sent again purges.
+	steady(t, e.store, mailbox.id.Address())
 	run("purges", &p.del, func() rawAnswer {
 		return plainCall(http.DefaultClient, http.MethodPut, srv.URL+mailbox.path("/revocation"), rec, "application/json", "")
 	})

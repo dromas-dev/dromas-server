@@ -57,6 +57,7 @@ inodes?
 healthcheck
 keepalive
 unsynced
+unforgeable
 unmetered
 unbuilt
 Encrypt's
