@@ -1213,6 +1213,21 @@ func TestPrekeyRenewal(t *testing.T) {
 
 	// The identity signs the mailbox's statements to begin with.
 	e.want(put(1, 1), 200, "") // an identical retry of the current statement
+	// An identical retry is judged by its statement's bytes, whatever its
+	// signature (PROTOCOL.md §2.3), and the record keeps the one it stored.
+	resigned := r.upload(1)
+	resigned.PrekeySignature = r.signer.sign(t, resigned.Prekey)
+	e.want(e.do("PUT", r.path("/prekey"), resigned, r.pass(1)), 200, "")
+	if b := mustMailbox(t, e, r.id.Address()); !bytes.Equal(b.Signature, r.sig[1]) {
+		t.Error("an identical retry with another signature replaced the stored one")
+	}
+	// A certificate with no identity's signature beside it is a body missing
+	// a member (PROTOCOL.md §11.9, §11.7 step 2).
+	half := r.upload(1)
+	half.Certificate = r.certify(8).cert.Statement()
+	if got := e.do("PUT", r.path("/prekey"), half, r.pass(1)); got.status != 400 || got.code() != protocol.CodeInvalidRequest || got.problem().Member != "certificate_signature" {
+		t.Errorf("a renewal with no certificate_signature: %d %s naming %q", got.status, got.code(), got.problem().Member)
+	}
 	r.prekey(2, now.Add(time.Hour), nil)
 	e.want(e.do("PUT", r.path("/prekey"), r.upload(2), ""), 401, protocol.CodeInvalidPass)
 	e.want(e.do("PUT", r.path("/prekey"), r.upload(2), unknown.pass(2)), 401, protocol.CodeInvalidPass)

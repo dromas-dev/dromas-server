@@ -540,6 +540,7 @@ func TestASendIsJudgedByItsSendersReadEvenWhereMemoryKeepsItOut(t *testing.T) {
 	a := r.id.Address()
 	e.want(e.do("PUT", r.path("/revocation"), r.certs(2), ""), 200, "")
 	settle(t, e)
+	steady(t, e.store, a) // the feed's echo of the revocation may have made memory forget the record (ARCHITECTURE.md § Following the feed)
 	revoked, _ := m.Known(a)
 	if l, err := revoked.listed(revoked.Rank); err != nil || !l {
 		t.Fatalf("memory does not show certificate 2 revoked: %v %v", l, err)

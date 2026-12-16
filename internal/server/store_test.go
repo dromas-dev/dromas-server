@@ -830,16 +830,16 @@ func TestUpdateMailboxIsConditional(t *testing.T) {
 	b := e.mailbox()
 	first, _ := e.store.Mailbox(ctx, b.Address())
 	second, _ := e.store.Mailbox(ctx, b.Address())
-	first.Rank++
+	first.Expires = first.Expires.Add(time.Second)
 	if err := e.store.UpdateMailbox(ctx, first); err != nil {
 		t.Fatal(err)
 	}
-	second.Rank += 2
+	second.Expires = second.Expires.Add(2 * time.Second)
 	if err := e.store.UpdateMailbox(ctx, second); !errors.Is(err, ErrStale) {
 		t.Fatalf("an update over a stale read: %v", err)
 	}
-	if got, _ := e.store.Mailbox(ctx, b.Address()); got.State != Active || got.Rank != first.Rank {
-		t.Fatalf("stored %v at certificate serial %d", got.State, got.Rank)
+	if got, _ := e.store.Mailbox(ctx, b.Address()); got.State != Active || !got.Expires.Equal(first.Expires) {
+		t.Fatalf("stored %v expiring at %v", got.State, got.Expires)
 	}
 }
 
@@ -1223,7 +1223,11 @@ func TestAWriteToARecordMadeBetweenMillisecondsIsTaken(t *testing.T) {
 		t.Errorf("a leave: %v", err)
 	}
 	e.want(e.do("PUT", revocationPath(box), to.certs(1), ""), http.StatusOK, "")
-	if b, ok := e.store.Known(box); !ok || !b.hasRecord() {
+	// On PostgreSQL the feed's echo of the revocation's raise of the record's
+	// rev carries the record's out-of-line columns unchanged, and memory
+	// forgets the record whenever it arrives (ARCHITECTURE.md § Following the
+	// feed), so only the in-memory backend shows the copy the write kept.
+	if b, ok := e.store.Known(box); !onPostgres() && (!ok || !b.hasRecord()) {
 		t.Error("after its own revocation of certificates, memory holds no copy of the record")
 	}
 }

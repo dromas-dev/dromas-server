@@ -425,6 +425,7 @@ func TestTheStandingKnowsTheRevokedCertificates(t *testing.T) {
 	} {
 		if c.through != 0 {
 			e.want(e.do("PUT", r.path("/revocation"), r.certs(c.through), ""), 200, "")
+			steady(t, e.store, r.id.Address()) // the feed's echo of the revocation may have made memory forget the record (ARCHITECTURE.md § Following the feed)
 		}
 		b, err := e.store.Mailbox(ctx, r.id.Address())
 		if err != nil {
