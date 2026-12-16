@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/dromas-dev/dromas-client/protocol"
@@ -71,14 +69,6 @@ func maxLifetimeValue(v uint64) value {
 
 func throughValue(v uint64) value {
 	return value{v, func(p *protocol.Problem) { p.Through = u64(v) }}
-}
-
-func keyTypesValue(ts []string) value {
-	return value{strings.Join(ts, ", "), func(p *protocol.Problem) { p.KeyTypes = slices.Clone(ts) }}
-}
-
-func keyTypeValue(t string) value {
-	return value{t, func(p *protocol.Problem) { p.KeyType = t }}
 }
 
 func memberValue(name string) value {

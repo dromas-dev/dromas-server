@@ -64,11 +64,9 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) error {
 	if listed, err := sender.listed(sender.Rank); err != nil {
 		return err
 	} else if listed {
-		key, err := identityWire(sender.Identity)
-		if err != nil {
-			return err
-		}
-		if by, err = s.checkPassBy(r, from, key, sender.Signer, sender.Rank, true, nil); err != nil {
+		t := takesRecord(sender)
+		t.listed = true
+		if by, err = s.checkPassBy(r, from, t, nil); err != nil {
 			return err
 		}
 	}
@@ -271,15 +269,6 @@ func (s *Server) deliver(ctx context.Context, p *post) (delivered, error) {
 		return delivered{}, err
 	} else if listed {
 		return delivered{}, fail(protocol.CodePrekeyExpired, "the mailbox's owner must publish a new prekey (dromas prekey renew); retry later", "this mailbox's prekey is signed under a certificate its revocation of certificates covers")
-	}
-	// A mailbox takes messages from a sender whose identity its client can verify:
-	// one of a type PROTOCOL.md §4.1 defines always, and one of an optional type
-	// where it declared that type with its prekey. Refused here, the sender has
-	// an error and no receipt for a message the recipient would have refused on
-	// reading it.
-	if t := identityType(p.sender.Identity); !protocol.AcceptsSender(rcpt.SenderKeyTypes, t) {
-		return delivered{}, fail(protocol.CodeUnsupportedSenderKeyType, "a mailbox whose identity is an ssh-ed25519 key, as dromas init makes one, can write to any mailbox",
-			"this mailbox's client does not verify identities of your mailbox's key type, %s", keyTypeValue(t))
 	}
 	// A send names its statement by the hash of its bytes as served: the
 	// statement's hash is the current one's, or another is current.

@@ -11,24 +11,23 @@ import (
 	"time"
 
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // A mailbox proves itself with a pass it signs for itself (PROTOCOL.md §8),
 // by its identity, which is always taken, or by a working key under exactly
 // the certificate of its current statement, or, at a registration or a
-// renewal, of the statement the call brings. The server issues nothing and
-// stores nothing for it. A pass is checked in
-// three steps, cheapest first: the signing key it carries against the hash
-// of the mailbox's current signer's and of its identity's, which costs no
-// signature check; the
-// signature on the pass; and then the signer itself against the identity on
-// record: for a certificate, the identity's signature on it, with every rule
-// of a certificate, as when it was put on record, and for the identity, its
-// key byte for byte. So a pass that is not the mailbox's costs at most one
-// signature check to refuse, and one under a certificate costs two. A pass
-// that passed is remembered until it runs out, and every later call that
-// carries it is a lookup in memory.
+// renewal, of the statement the call brings. The pass names its signer by its
+// rank, and the server finds the key by that rank alone: the identity's at 0,
+// and otherwise the working key of the certificate it keeps. The server issues
+// nothing and stores nothing for it. A pass is checked in three steps,
+// cheapest first (PROTOCOL.md §5.4): the rank it names against the signers
+// the call takes, which costs no signature check; that signer against the
+// identity on record, for a certificate the identity's signature on it with
+// every rule of a certificate, as when it was put on record; and the
+// signature on the pass. So a pass by the identity costs one signature check,
+// and one under a certificate two, whether it verifies or not. A pass that
+// passed is remembered until it runs out, and every later call that carries
+// it is a lookup in memory.
 
 // seenPass is a pass this process checked: the hash of its Authorization
 // value as protocol.Pass.Authorization writes it, the pass's key in memory,
@@ -192,43 +191,75 @@ const (
 	hintNewPass = "sign a new pass and retry once (dromas and dr_owner do this)"                                                                       //nolint:gosec // a hint's words, not a credential
 )
 
+// takes is whom a call takes a pass by (PROTOCOL.md §8): the mailbox's
+// identity, by its document, which is always taken, and the signer beside it,
+// of rank rank and hash signer (Mailbox.Signer), with its certificate and the
+// identity's signature over it where the signer is a working key: the
+// mailbox's current signer, or at a registration or a renewal the signer of
+// the statement the call brings. listed is true where the revocation of
+// certificates held covers that signer, and then only the identity's pass is
+// taken.
+type takes struct {
+	identity      string
+	rank          uint64
+	signer        [32]byte
+	cert, certSig string
+	listed        bool
+}
+
+// takesOf is whom a call about the mailbox of standing st takes a pass by:
+// its identity, and its current signer.
+func takesOf(st Standing) takes {
+	return takes{identity: st.Identity, rank: st.Rank, signer: st.Signer, cert: st.Cert, certSig: st.CertSig, listed: st.Listed}
+}
+
+// takesRecord is takesOf for a mailbox's record, b.
+func takesRecord(b *Mailbox) takes {
+	return takes{identity: string(b.Identity), rank: b.Rank, signer: b.Signer, cert: string(b.Certificate), certSig: string(b.CertificateSig)}
+}
+
+// takesStatement is whom a registration or a renewal of the mailbox whose
+// identity document is doc takes a pass by: the identity, and the signer of
+// the statement it brings, whose certificate, where it has one, it brings
+// too.
+func takesStatement(doc []byte, signer *protocol.Signer, cert, certSig []byte) takes {
+	return takes{identity: string(doc), rank: signer.Rank(), signer: signerHash(signer), cert: string(cert), certSig: string(certSig)}
+}
+
 // checkPass checks that the call carries the pass of mailbox a: made for this
-// server, not run out, and signed by the identity, whose key in SSH wire form
-// is key, or by the signer whose signing key's hash is signer, of rank rank:
-// a working key under a certificate that identity made (PROTOCOL.md §8).
-// The identity's pass is always taken. listed is true where the revocation of
-// certificates held covers that signer, and then the identity's pass is the
-// only one taken. p is the call's pass if the caller parsed it already, and
-// otherwise nil.
+// server, not run out, and signed by one that t takes (PROTOCOL.md §8): the
+// identity, at rank 0, always; and a working key under t's certificate, at
+// its serial, unless the revocation of certificates held covers it. p is the
+// call's pass if the caller parsed it already, and otherwise nil.
 //
-// A pass by another key is certificate_revoked where listed, and otherwise
-// certificate_superseded, naming the certificate's serial where the signer
-// is one.
+// A pass of another rank is certificate_revoked where t.listed, and
+// otherwise certificate_superseded, naming the certificate's serial where
+// t's signer is one.
 //
 // A pass this process does not remember costs signature checks, and anyone
 // can bring one: the flood budget its call spent at the gate, before the
 // pass is checked, bounds them (gate). One the process remembers is a
 // lookup in memory.
-func (s *Server) checkPass(r *http.Request, a protocol.Address, key string, signer [32]byte, rank uint64, listed bool, p *protocol.Pass) error {
-	_, err := s.passCheck(r, a, key, signer, rank, listed, p, true)
+func (s *Server) checkPass(r *http.Request, a protocol.Address, t takes, p *protocol.Pass) error {
+	_, err := s.passCheck(r, a, t, p, true)
 	return err
 }
 
-// checkPassBy is checkPass, and the pass it took: by the identity, or by
+// checkPassBy is checkPass, and the pass it took: by the identity, or by t's
 // signer, which the call's reads and writes are then held to (passBy).
-func (s *Server) checkPassBy(r *http.Request, a protocol.Address, key string, signer [32]byte, rank uint64, listed bool, p *protocol.Pass) (passBy, error) {
-	return s.passCheck(r, a, key, signer, rank, listed, p, true)
+func (s *Server) checkPassBy(r *http.Request, a protocol.Address, t takes, p *protocol.Pass) (passBy, error) {
+	return s.passCheck(r, a, t, p, true)
 }
 
 // checkPassBounded is checkPass for a call that a count taken before it
 // already bounds, a registration's (Limits.RegistrationsPerHour): its pass
 // is checked without a count of its own.
-func (s *Server) checkPassBounded(r *http.Request, a protocol.Address, key string, signer [32]byte, rank uint64) error {
-	_, err := s.passCheck(r, a, key, signer, rank, false, nil, false)
+func (s *Server) checkPassBounded(r *http.Request, a protocol.Address, t takes) error {
+	_, err := s.passCheck(r, a, t, nil, false)
 	return err
 }
 
-func (s *Server) passCheck(r *http.Request, a protocol.Address, key string, signer [32]byte, rank uint64, listed bool, p *protocol.Pass, count bool) (_ passBy, err error) {
+func (s *Server) passCheck(r *http.Request, a protocol.Address, t takes, p *protocol.Pass, count bool) (_ passBy, err error) {
 	auth, one := authorization(r)
 	if !one || len(auth) > protocol.MaxPassAuthorization {
 		if !count {
@@ -238,14 +269,14 @@ func (s *Server) passCheck(r *http.Request, a protocol.Address, key string, sign
 	}
 	now := s.now()
 	sum := sha256.Sum256([]byte(auth))
-	identity := sha256.Sum256([]byte(key))
+	var identity [32]byte // the identity's signer hash: zero (signerHash)
 	took := func(by [32]byte) passBy { return passBy{addr: a, identity: by == identity, signer: by} }
 	remembered := func(sum [32]byte) (passBy, bool) {
 		switch {
 		case s.passes.has(a, sum, identity, now):
 			return took(identity), true
-		case !listed && s.passes.has(a, sum, signer, now):
-			return took(signer), true
+		case !t.listed && t.rank != 0 && s.passes.has(a, sum, t.signer, now):
+			return took(t.signer), true
 		}
 		return passBy{}, false
 	}
@@ -264,13 +295,9 @@ func (s *Server) passCheck(r *http.Request, a protocol.Address, key string, sign
 			return passBy{}, err
 		}
 	}
-	// A pass is remembered by protocol.Pass.Authorization, which writes its
-	// header in the one form a client does and an ECDSA signature's s, a P-256
-	// key's or a security key's, as the lower of s and n − s: so the same pass
-	// in another header a server reads (PROTOCOL.md §8), or with its
-	// signature's other s, which ECDSA takes (§3.2), is answered from memory
-	// too, for one check
-	// (dromas-dev/dromas-server#69).
+	// A pass is remembered by protocol.Pass.Authorization, which writes it in
+	// the one form a client does: so the same pass in another header a server
+	// reads (PROTOCOL.md §8) is answered from memory too, for one check.
 	raw := sum
 	if one := sha256.Sum256([]byte(p.Authorization())); one != sum {
 		if by, ok := remembered(one); ok {
@@ -282,9 +309,9 @@ func (s *Server) passCheck(r *http.Request, a protocol.Address, key string, sign
 	defer func() { s.metrics.pass(false, err) }()
 	// Where the signer is revoked, every pass but the identity's is answered so
 	// before any count, date or signature (PROTOCOL.md §8, §11.4 rule 1): the
-	// mailbox learns its state whichever other pass it carries. A pass that names
-	// the identity's key goes on, and is judged as any pass is.
-	if listed && (p.Address != a || !p.CarriesKey(identity)) {
+	// mailbox learns its state whichever other pass it carries. A pass of rank
+	// 0, the identity's, goes on, and is judged as any pass is.
+	if t.listed && (p.Address != a || p.Rank != 0) {
 		return passBy{}, listedCertificate()
 	}
 	if p.Address != a {
@@ -305,47 +332,42 @@ func (s *Server) passCheck(r *http.Request, a protocol.Address, key string, sign
 		return passBy{}, fail(protocol.CodePassExpired, fmt.Sprintf("%s; refused again, this machine's clock reads more than %d minutes ahead of the server's: check it", hintNewPass, protocol.PassSkew/time.Minute),
 			fmt.Sprintf("the pass runs out more than %d minutes from now", protocol.MaxPassLifetime/time.Minute))
 	}
-	// The signing key's hash, then the signature: what refuses a pass that
-	// is not the mailbox's, for one signature check at most. The pass is held
-	// to the one key its signature names (protocol.Pass.VerifyUnder): the
-	// signer's, unless the revocation held covers it, else the identity's.
+	// 1. The signer the pass names, by its rank, against the two the call
+	// takes: what refuses a pass of another signer with no signature checked.
+	if p.Rank != 0 && (t.rank == 0 || p.Rank != t.rank) {
+		return passBy{}, otherSigner(t.rank)
+	}
+	// 2. That signer against the identity on record, as when it was put on
+	// record (PROTOCOL.md §5.4 step 3): a certificate by the identity's
+	// signature and every rule of a certificate, its dates last; the identity
+	// by its document. A certificate that does not verify is a record that
+	// is wrong, which a new prekey, checked in full, puts right.
+	id, err := protocol.ParseIdentity([]byte(t.identity))
+	if err != nil {
+		return passBy{}, s.wrongRecord(a, t.rank, err)
+	}
 	by := identity
-	err = protocol.ErrCertificate
-	var under ssh.PublicKey
-	if !listed && signer != identity {
-		by = signer
-		under, err = p.VerifyUnder(signer, name, now)
+	var cert *protocol.Certificate
+	if p.Rank != 0 {
+		cert, err = protocol.CheckCertificate(id, []byte(t.cert), []byte(t.certSig), now)
+		switch {
+		case errors.Is(err, protocol.ErrCertificateNotBegun):
+			return passBy{}, fail(protocol.CodePassExpired, "a certificate starts an hour before it is made: check this machine's clock, then dromas prekey renew", "the certificate the pass is signed under has not begun")
+		case errors.Is(err, protocol.ErrCertificateTime):
+			return passBy{}, fail(protocol.CodePassExpired, "publish a new prekey, which comes with a new certificate: dromas prekey renew where the identity can sign, or dromas cert request for the identity's holder to certify", "the certificate the pass is signed under has ended")
+		case err != nil:
+			return passBy{}, s.wrongRecord(a, t.rank, err)
+		}
+		by = t.signer
 	}
-	if errors.Is(err, protocol.ErrCertificate) {
-		by = identity
-		under, err = p.VerifyUnder(identity, name, now)
-	}
-	switch {
-	case errors.Is(err, protocol.ErrCertificate):
-		return passBy{}, otherSigner(rank)
-	case errors.Is(err, protocol.ErrCertificateNotBegun):
-		return passBy{}, fail(protocol.CodePassExpired, "a certificate starts an hour before it is made: check this machine's clock, then dromas prekey renew", "the certificate the pass is signed under has not begun")
-	case errors.Is(err, protocol.ErrCertificateTime):
-		return passBy{}, fail(protocol.CodePassExpired, "publish a new prekey, which comes with a new certificate: dromas prekey renew where the identity can sign, or dromas cert request for the identity's holder to certify", "the certificate the pass is signed under has ended")
-	case err != nil:
+	// 3. The signature, under that signer's key (protocol.Pass.Verify).
+	if _, err := p.Verify(id, cert, name, now); err != nil {
 		return passBy{}, invalidPass(hintNewPass, "the pass is not this mailbox's for this server")
 	}
-	// Then the signer itself, against the mailbox's identity, as when it was
-	// put on record: a certificate by the identity's signature and every rule
-	// of a certificate, the identity by its key, byte for byte. It is a
-	// second check of what was checked then, and it is reached only by a pass
-	// that signer's key signed. If it fails, the record is wrong, and a new
-	// prekey, which is checked in full, puts it right.
-	until, err := checkSigner(key, under, a, now)
-	if err != nil {
-		if s.log != nil {
-			s.log.Printf("mailbox %s: the signer on record does not verify against the identity on record: %v", a, err) // the address redacted, as every line is
-		}
-		return passBy{}, wrongRecord(rank)
-	}
 	// A pass is never good for longer than the certificate it is under.
-	if until.IsZero() || p.NotAfter.Before(until) {
-		until = p.NotAfter
+	until := p.NotAfter
+	if cert != nil && cert.NotAfter().Before(until) {
+		until = cert.NotAfter()
 	}
 	s.passes.keep(a, seenPass{sum: sum, raw: raw, signer: by, until: until}, now)
 	return took(by), nil
@@ -362,11 +384,15 @@ func otherSigner(rank uint64) error {
 }
 
 // wrongRecord is the answer to a pass whose signer on record, of rank rank,
-// does not verify against the mailbox's identity on record.
-func wrongRecord(rank uint64) *problem {
+// does not verify against the identity on record of mailbox a, which err
+// says, and logs it: the record is wrong.
+func (s *Server) wrongRecord(a protocol.Address, rank uint64, err error) *problem {
+	if s.log != nil {
+		s.log.Printf("mailbox %s: the signer on record does not verify against the identity on record: %v", a, err) // the address redacted, as every line is
+	}
 	const hint = "publish a new prekey: dromas prekey renew"
 	if rank == 0 {
-		return fail(protocol.CodeCertificateSuperseded, hint, "the mailbox's signer on record is not its identity")
+		return fail(protocol.CodeCertificateSuperseded, hint, "the mailbox's identity on record is not an identity document")
 	}
 	return fail(protocol.CodeCertificateSuperseded, hint, "the mailbox's certificate on record, %d, does not verify against its identity", certificateSerialValue(rank))
 }
@@ -392,36 +418,6 @@ func (s *Server) failed(r *http.Request) error {
 	return nil
 }
 
-// checkSigner holds the signing key a pass verified under to the identity
-// whose key, in SSH wire form, is key, and whose address is a: a certificate
-// by protocol.CheckCertificate, for an identity rebuilt from its key with
-// every check its document had, and the identity's own key byte for byte.
-// It returns when a certificate ends, and the zero time for the identity.
-func checkSigner(key string, under ssh.PublicKey, a protocol.Address, now time.Time) (time.Time, error) {
-	pub, err := ssh.ParsePublicKey([]byte(key))
-	if err != nil {
-		return time.Time{}, err
-	}
-	id, err := protocol.IdentityOf(pub)
-	if err != nil {
-		return time.Time{}, err
-	}
-	if id.Address() != a {
-		return time.Time{}, errors.New("the identity on record is not this address's")
-	}
-	if _, ok := under.(*ssh.Certificate); !ok {
-		if string(under.Marshal()) != key {
-			return time.Time{}, errors.New("the signer on record is neither a certificate nor the identity's key")
-		}
-		return time.Time{}, nil
-	}
-	c, err := protocol.CheckCertificate(id, under, now)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return c.NotAfter(), nil
-}
-
 // owner authenticates a call a mailbox makes about itself: it returns the
 // address in the path, once the call has shown that mailbox's pass, and the
 // request's context carrying the pass it took, which the call's reads and
@@ -435,7 +431,6 @@ func (s *Server) owner(r *http.Request, params ...string) (protocol.Address, con
 		return a, nil, s.refusedForm(r, err)
 	}
 	st, b, ok, err := s.standingOf(r, a)
-	listed := false
 	var p *protocol.Pass
 	switch {
 	case err != nil:
@@ -452,9 +447,8 @@ func (s *Server) owner(r *http.Request, params ...string) (protocol.Address, con
 		if p, err = protocol.ParsePass(auth); !one || err != nil {
 			return a, nil, listedCertificate()
 		}
-		listed = true
 	}
-	by, err := s.checkPassBy(r, a, st.Key, st.Signer, st.Rank, listed, p)
+	by, err := s.checkPassBy(r, a, takesOf(st), p)
 	if err != nil {
 		return a, nil, err
 	}
@@ -486,28 +480,27 @@ func (s *Server) sender(r *http.Request) (passBy, *Mailbox, error) {
 	case !ok, st.State != Active:
 		return passBy{addr: a}, nil, fail(protocol.CodeSenderNotRegistered, "register your own mailbox first: dromas init", "the mailbox the pass names is not registered")
 	}
-	by, err := s.checkPassBy(r, a, st.Key, st.Signer, st.Rank, st.Listed, p)
+	by, err := s.checkPassBy(r, a, takesOf(st), p)
 	if err != nil {
 		return passBy{addr: a}, nil, err
 	}
 	return by, again, nil
 }
 
-// carries reports whether pass p carries the signing key of st's signer or
-// of its identity, the only two keys it can be taken under (checkPass). It
-// hashes the key the pass names, and checks no signature.
+// carries reports whether pass p names st's signer or its identity by its
+// rank, the only two it can be taken by (checkPass). It checks no signature.
 func carries(p *protocol.Pass, st Standing) bool {
-	return p.CarriesKey(st.Signer) || p.CarriesKey(sha256.Sum256([]byte(st.Key)))
+	return p.Rank == 0 || p.Rank == st.Rank
 }
 
 // reread reads sender a's record again, whatever memory holds, for a pass
-// that carries neither key of the record memory holds, which this process
+// that names neither signer of the record memory holds, which this process
 // has not loaded (standingOf). Under routing by address, a sender's renewal
 // reaches the other processes by the feed, and its first send under the new
 // certificate can come first (ARCHITECTURE.md § The in-process plan, rule 4).
 // Anyone can bring such a pass, so the read is counted under
-// Limits.MissesPerMinute (s.miss): kept unless what it reads carries the
-// pass's key, and given back where the store fails. As a lookup's read
+// Limits.MissesPerMinute (s.miss): kept unless what it reads takes the
+// pass's rank, and given back where the store fails. As a lookup's read
 // (lead), it runs apart from its caller's request, so a caller that hangs up
 // keeps the miss.
 // It returns the record it read and its standing, which the pass is then

@@ -1,10 +1,8 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
@@ -40,26 +38,27 @@ type Mailbox struct {
 	Addr     protocol.Address
 	Identity []byte // the identity document, exactly as registered or as the revocations carried it
 	State    State
-	// The current prekey: its statement, its signer's signature over it,
-	// which carries the signing key, and the statement parsed.
+	// The current prekey: its statement, its signer's signature over it, and
+	// the statement parsed.
 	Statement []byte
 	Signature []byte
 	Prekey    *protocol.Prekey
+	// The current statement's certificate, where its signer is a working key:
+	// the certificate statement and the identity's signature over it, as the
+	// call that brought them carried them (PROTOCOL.md §11.7 step 9, §13).
+	// Both nil where the identity signs.
+	Certificate    []byte
+	CertificateSig []byte
 	// The current statement's signer (PROTOCOL.md §5): its rank, 0 for the
-	// identity and a certificate's serial for a working key, and the SHA-256
-	// of its signing key's wire bytes, the identity's key or the certificate.
-	// A pass is taken only by it or the identity, and a prekey only by it or a
-	// signer of a higher rank. A mailbox's statements are ordered by this rank first, and
-	// by the prekey's own serial second.
-	Rank   uint64
-	Signer [32]byte
-	// SenderKeyTypes is what the mailbox declared with its current prekey: the
-	// optional identity key types it takes senders of (PROTOCOL.md §7), of those
-	// this build verifies (protocol.Declaration). A sender of a type §4.1
-	// defines needs no declaration.
-	SenderKeyTypes []string
-	Rev            uint64 // the record's revision, 0 with no record; a write must name the one it read
-	Created        time.Time
+	// identity and a certificate's serial for a working key, and its hash,
+	// the SHA-256 of the certificate statement, zero for the identity
+	// (signerHash). A pass is taken only by it or the identity, and a prekey
+	// only by it or a signer of a higher rank. A mailbox's statements are
+	// ordered by this rank first, and by the prekey's own serial second.
+	Rank    uint64
+	Signer  [32]byte
+	Rev     uint64 // the record's revision, 0 with no record; a write must name the one it read
+	Created time.Time
 	// Expires is when the record may go: the sweep deletes it some time
 	// after (PROTOCOL.md §13). Every registration and renewal raises it to
 	// when nothing the mailbox has published is valid any more, and nothing
@@ -342,12 +341,17 @@ type Header struct {
 }
 
 // Standing is what checking a mailbox's pass needs of it (PROTOCOL.md §8):
-// its state, its identity's public key, which signer is its current one,
-// and whether its identity's revocation of certificates covers that signer.
+// its state, its identity document, which signer is its current one, with
+// that signer's certificate, and whether its identity's revocation of
+// certificates covers that signer.
 type Standing struct {
-	State  State
-	Key    string   // the identity's key in SSH wire form, of whatever type: what line 2 of its document holds
-	Signer [32]byte // Mailbox.Signer
+	State    State
+	Identity string   // the identity document, Mailbox.Identity
+	Signer   [32]byte // Mailbox.Signer
+	// Cert and CertSig are Mailbox.Certificate and Mailbox.CertificateSig:
+	// the certificate a pass of rank Rank is verified under, empty where the
+	// identity signs.
+	Cert, CertSig string
 	// Rank is Mailbox.Rank, which Listed is judged by.
 	Rank uint64
 	// Listed is true while the revocation of certificates held covers the
@@ -366,11 +370,8 @@ func (b *Mailbox) standing() (st Standing, ok bool, err error) {
 	if b.State == NoMailbox {
 		return Standing{}, false, nil
 	}
-	key, err := identityWire(b.Identity)
-	if err != nil {
-		return Standing{}, false, fmt.Errorf("the stored identity: %w", err)
-	}
-	st = Standing{State: b.State, Key: key, Signer: b.Signer, Rank: b.Rank, InAccount: b.Account != ""}
+	st = Standing{State: b.State, Identity: string(b.Identity), Signer: b.Signer, Rank: b.Rank,
+		Cert: string(b.Certificate), CertSig: string(b.CertificateSig), InAccount: b.Account != ""}
 	if b.State != Revoked {
 		if st.Listed, err = b.listed(b.Rank); err != nil {
 			return Standing{}, false, err
@@ -379,35 +380,14 @@ func (b *Mailbox) standing() (st Standing, ok bool, err error) {
 	return st, true, nil
 }
 
-// identityWire is the key of a stored identity document, in SSH wire form:
-// the base64 of its second line, decoded. The document was parsed when its
-// mailbox registered, so this reads it and checks nothing.
-func identityWire(doc []byte) (string, error) {
-	_, line, _ := bytes.Cut(doc, []byte("\n"))
-	_, b64, _ := bytes.Cut(bytes.TrimSuffix(line, []byte("\n")), []byte(" "))
-	wire, err := base64.StdEncoding.Strict().DecodeString(string(b64))
-	if err != nil || len(wire) == 0 {
-		return "", errors.New("its key is not base64")
-	}
-	return string(wire), nil
-}
-
-// identityType is the key type of a stored identity document: the first word
-// of its second line. The document was parsed when its mailbox registered.
-func identityType(doc []byte) string {
-	_, line, _ := bytes.Cut(doc, []byte("\n"))
-	name, _, _ := bytes.Cut(line, []byte(" "))
-	return string(name)
-}
-
-// signerHash names the signer of a statement of identity id's mailbox by the
-// SHA-256 of its signing key's wire bytes: the identity's key, or the
-// certificate (protocol.Pass.VerifyUnder).
-func signerHash(id *protocol.Identity, s *protocol.Signer) [32]byte {
+// signerHash names the signer of a statement by the SHA-256 of its
+// certificate statement, as protocol.PrekeyOrder names it: zero for the
+// identity, which carries no certificate.
+func signerHash(s *protocol.Signer) [32]byte {
 	if c := s.Certificate(); c != nil {
-		return sha256.Sum256(c.Marshal())
+		return sha256.Sum256(c.Statement())
 	}
-	return sha256.Sum256(id.PublicKey().Marshal())
+	return [32]byte{}
 }
 
 // keep is when the record of a mailbox may go once it takes statement p,
@@ -556,7 +536,6 @@ func wholeSecond(t uint64) uint64 { return t - t%1000 }
 
 func cloneMailbox(b *Mailbox) *Mailbox {
 	c := *b
-	c.SenderKeyTypes = slices.Clone(b.SenderKeyTypes)
 	c.RevokedCerts, c.RevokedCertsSig = slices.Clone(b.RevokedCerts), slices.Clone(b.RevokedCertsSig)
 	c.ACL = cloneACL(b.ACL)
 	if b.Prekey != nil {

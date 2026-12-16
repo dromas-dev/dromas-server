@@ -55,11 +55,6 @@ type Config struct {
 	// is taken, which is for the dev server and tests only, since a pass
 	// made for another server would then pass here.
 	Names []string
-	// IdentityTypes are the identity key types this server registers: some
-	// of protocol.IdentityTypes, ssh-ed25519 among them, since that is the
-	// one every client makes and verifies (PROTOCOL.md §4.1). None: every type
-	// this build verifies.
-	IdentityTypes []string
 	// SiteBackend, when set, is the web server every request outside /v1/
 	// and /to/, the API's and the link page's, is passed to (SiteBackend,
 	// siteProxy). None: those paths are 404.
@@ -104,11 +99,9 @@ type Server struct {
 	proxies []netip.Prefix
 	names   []string
 	shard   Shard
-	// identityTypes are the identity key types a mailbox may register with.
-	identityTypes []string
-	site          http.Handler
-	metrics       *Metrics
-	policy        atomic.Pointer[protocol.ServerDocument] // swapped whole by its Reloader
+	site    http.Handler
+	metrics *Metrics
+	policy  atomic.Pointer[protocol.ServerDocument] // swapped whole by its Reloader
 
 	polls    *buckets     // per mailbox: every list
 	polled   *buckets     // per mailbox whose account lifts its polls: at AccountPollRefill
@@ -160,33 +153,32 @@ type Server struct {
 // New returns a Server.
 func New(c Config) *Server {
 	s := &Server{
-		store:         c.Store,
-		now:           c.Now,
-		log:           redacting(c.Log),
-		ready:         c.Ready,
-		proxies:       c.TrustedProxies,
-		names:         c.Names,
-		shard:         c.Shard,
-		identityTypes: c.IdentityTypes,
-		metrics:       c.Metrics,
-		polls:         newBuckets(string(protocol.QuotaPolls), 0, 0),
-		polled:        newBuckets(string(protocol.QuotaPolls), 0, 0),
-		regs:          newAddressLimit(protocol.QuotaRegistrations, protocol.QuotaRegistrationsRange, "registrations"),
-		sendIPs:       newAddressLimit(protocol.QuotaSendsBeforePass, protocol.QuotaSendsBeforePassRange, "sends"),
-		misses:        newAddressLimit(protocol.QuotaMisses, protocol.QuotaMissesRange, "calls"),
-		requests:      newAddressLimit(protocol.QuotaRequests, protocol.QuotaRequestsRange, "calls"),
-		bodies:        newOpenBodies(),
-		calls:         newBuckets(string(protocol.QuotaCalls), 0, 0),
-		receives:      newBuckets(string(protocol.CodeMailboxRateLimited), 0, 0),
-		lifted:        newBuckets(string(protocol.CodeMailboxRateLimited), 0, 0),
-		drained:       newBuckets(string(protocol.CodeFetchRateLimited), 0, 0),
-		sends:         newBuckets(string(protocol.QuotaSends), 0, 0),
-		renewals:      newBuckets(string(protocol.QuotaRenewals), 0, 0),
-		certs:         newBuckets(string(protocol.QuotaCertificates), 0, 0),
-		raises:        newBuckets(string(protocol.QuotaCertificateRevocations), 0, 0),
-		largeRead:     make(chan struct{}, 1),
-		passes:        newPasses(),
-		stopping:      make(chan struct{}),
+		store:     c.Store,
+		now:       c.Now,
+		log:       redacting(c.Log),
+		ready:     c.Ready,
+		proxies:   c.TrustedProxies,
+		names:     c.Names,
+		shard:     c.Shard,
+		metrics:   c.Metrics,
+		polls:     newBuckets(string(protocol.QuotaPolls), 0, 0),
+		polled:    newBuckets(string(protocol.QuotaPolls), 0, 0),
+		regs:      newAddressLimit(protocol.QuotaRegistrations, protocol.QuotaRegistrationsRange, "registrations"),
+		sendIPs:   newAddressLimit(protocol.QuotaSendsBeforePass, protocol.QuotaSendsBeforePassRange, "sends"),
+		misses:    newAddressLimit(protocol.QuotaMisses, protocol.QuotaMissesRange, "calls"),
+		requests:  newAddressLimit(protocol.QuotaRequests, protocol.QuotaRequestsRange, "calls"),
+		bodies:    newOpenBodies(),
+		calls:     newBuckets(string(protocol.QuotaCalls), 0, 0),
+		receives:  newBuckets(string(protocol.CodeMailboxRateLimited), 0, 0),
+		lifted:    newBuckets(string(protocol.CodeMailboxRateLimited), 0, 0),
+		drained:   newBuckets(string(protocol.CodeFetchRateLimited), 0, 0),
+		sends:     newBuckets(string(protocol.QuotaSends), 0, 0),
+		renewals:  newBuckets(string(protocol.QuotaRenewals), 0, 0),
+		certs:     newBuckets(string(protocol.QuotaCertificates), 0, 0),
+		raises:    newBuckets(string(protocol.QuotaCertificateRevocations), 0, 0),
+		largeRead: make(chan struct{}, 1),
+		passes:    newPasses(),
+		stopping:  make(chan struct{}),
 	}
 	if s.now == nil {
 		s.now = time.Now
@@ -198,9 +190,6 @@ func New(c Config) *Server {
 		}
 	}
 	s.setLimits(c.Limits, &c.Policy)
-	if len(s.identityTypes) == 0 {
-		s.identityTypes = protocol.IdentityTypes()
-	}
 	s.metrics.watch(s)
 	if c.SiteBackend != nil {
 		s.site = s.siteProxy(c.SiteBackend)
