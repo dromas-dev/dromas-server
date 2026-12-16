@@ -37,12 +37,12 @@ defaults:
 
 jobs:
   test:
-    # Two OpenSSH releases for test/interop.sh's script, 9.6p1 and 10.2p1, and
-    # arm64, the other architecture a release is built for.
+    # Ubuntu 26.04, whose OpenSSL 3.5 runs test/interop.sh's script, on x64
+    # and arm64, the two architectures a release is built for.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-26.04, ubuntu-26.04-arm]
+        os: [ubuntu-26.04, ubuntu-26.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -67,7 +67,7 @@ jobs:
           docker exec valkey valkey-cli ping
       - name: tools
         run: |
-          go version; ssh -V; jq --version; curl --version | head -1; bash --version | head -1; nginx -v
+          go version; openssl version; jq --version; curl --version | head -1; bash --version | head -1; nginx -v
           go list -m github.com/dromas-dev/dromas-client
           docker exec postgres postgres --version
           docker exec valkey valkey-server --version
