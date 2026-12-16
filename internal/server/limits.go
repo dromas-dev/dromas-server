@@ -121,7 +121,7 @@ type Limits struct {
 // value are off.
 func DefaultLimits() Limits {
 	return Limits{
-		MaxSize:                      64 << 10,                        // tunable
+		MaxSize:                      128 << 10,                       // tunable
 		MailboxCap:                   1000,                            // tunable
 		SendsPerDay:                  100,                             // decided
 		SendsBurst:                   200,                             // decided
