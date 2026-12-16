@@ -343,7 +343,8 @@ func TestAStatementOutOfOrderIsRefusedBeforeItsSignature(t *testing.T) {
 	n := r.registerCertified(protocol.MaxPrekeyLifetime)
 	key, _ := age.GenerateHybridIdentity()
 	stale := &protocol.Prekey{Address: r.id.Address(), Rank: n, Serial: n, Key: key.Recipient().String(), NotAfter: e.clock.Now().Add(time.Hour)}
-	misSigned := protocol.PrekeyRequest{Prekey: stale.Statement(), PrekeySignature: r.sig[n]} // the current statement's signature, over other bytes
+	misSigned := r.upload(n) // the current statement's certificate and signature, over other bytes
+	misSigned.Prekey = stale.Statement()
 	e.want(e.do("PUT", r.path("/prekey"), misSigned, r.pass(n)), http.StatusConflict, protocol.CodeSerialTooLow)
 	e.want(e.do("PUT", r.path("/revocation"), r.certs(n), ""), http.StatusOK, "")
 	stale.Serial = n + 1
@@ -375,7 +376,7 @@ func TestARegisteredMailboxIsAnsweredWhateverItsAddressSpentOfRegistrations(t *t
 			e := newEnv(t, l, with...)
 			r := e.raw().register(protocol.MaxPrekeyLifetime) // the address's one registration
 			r.prekey(2, e.clock.Now().Add(protocol.MaxPrekeyLifetime), nil)
-			unsigned := r.registration(1)
+			unsigned := r.registration(2)
 			unsigned.PrekeySignature = []byte("not a signature")
 			retry := e.do("PUT", r.path(""), r.registration(1), r.pass(1))
 			another := e.do("PUT", r.path(""), r.registration(2), r.pass(2))
@@ -383,6 +384,15 @@ func TestARegisteredMailboxIsAnsweredWhateverItsAddressSpentOfRegistrations(t *t
 				t.Fatalf("retry %d %s, another statement %d %s: want 200, and 409 mailbox_already_exists", retry.status, retry.code(), another.status, another.code())
 			}
 			e.want(e.do("PUT", r.path(""), unsigned, ""), http.StatusConflict, protocol.CodeMailboxAlreadyExists)
+			// An identical retry is judged by its statement's bytes, whatever
+			// its signature (PROTOCOL.md §2.3): 200 by its pass, and the
+			// record keeps the signature it stored.
+			resigned := r.registration(1)
+			resigned.PrekeySignature = r.signer.sign(t, resigned.Prekey)
+			e.want(e.do("PUT", r.path(""), resigned, r.pass(1)), http.StatusOK, "")
+			if b := mustMailbox(t, e, r.id.Address()); !bytes.Equal(b.Signature, r.sig[1]) {
+				t.Error("an identical retry with another signature replaced the stored one")
+			}
 		})
 	}
 }

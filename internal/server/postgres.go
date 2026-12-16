@@ -596,6 +596,9 @@ func decodeStanding(r row) (Standing, uint64, error) {
 	if err != nil {
 		return Standing{}, 0, err
 	}
+	if _, err := protocol.ParseIdentity(doc); err != nil {
+		return Standing{}, 0, fmt.Errorf("row: the stored identity: %w", err)
+	}
 	cert, err := r.optional("certificate")
 	if err != nil {
 		return Standing{}, 0, err

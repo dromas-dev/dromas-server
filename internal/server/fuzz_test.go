@@ -441,30 +441,42 @@ func readFuzzVectors(f *testing.F) fuzzVectors {
 		}
 		return latest + "\n" + head
 	}
-	register := func(m string) fuzzCall {
-		return fuzzCall{"PUT", path(m, ""), pass(m), latest, js(protocol.RegisterRequest{
-			Identity: read(m + "/identity.doc"), Prekey: read(m + "/prekey-1.txt"), PrekeySignature: read(m + "/prekey-1.txt.sig")})}
+	// A's statements are under its working key's certificate, and B's its
+	// identity signs (the vectors' README).
+	certOf := func(m string) (cert, sig protocol.Bytes) {
+		if m == "a" {
+			return read("a/work.cert"), read("a/work.cert.sig")
+		}
+		return nil, nil
 	}
+	register := func(m string) fuzzCall {
+		cert, sig := certOf(m)
+		return fuzzCall{"PUT", path(m, ""), pass(m), latest, js(protocol.RegisterRequest{
+			Identity: read(m + "/identity.doc"), Prekey: read(m + "/prekey-1.txt"), PrekeySignature: read(m + "/prekey-1.txt.sig"),
+			Certificate: cert, CertificateSignature: sig})}
+	}
+	nobody := "/v1/d_" + strings.Repeat("A", 64) // an address nobody registered
 	ciphertext := read("message/a-to-b.age")
 	send := fuzzCall{"POST", path("b", "/messages?"+protocol.SendQuery{Statement: protocol.StatementHash(read("b/prekey-1.txt"))}.Encode()), pass("a"), latest, ciphertext}
 	msg := path("b", "/messages/"+hexID(sha256.Sum256(ciphertext)))
-	acl := js(protocol.ACLDocument{Allow: []string{protocol.AnyAddress}, Deny: []string{protocol.AddressOf(read("c/identity.doc")).String()}})
+	acl := js(protocol.ACLDocument{Allow: []string{protocol.AnyAddress}, Deny: []string{strings.TrimPrefix(nobody, "/v1/")}})
 	v := fuzzVectors{setup: []fuzzCall{register("a"), register("b"), send}}
 	v.seeds = append(slices.Clone(v.setup), []fuzzCall{
-		register("c"),
+		register("b"),
 		{"GET", protocol.DocumentPath, "", at(""), nil},
 		{"GET", protocol.DocumentPath, "", "", nil},
 		{"GET", path("a", ""), "", "", nil},
 		{"GET", path("a", ""), "", protocol.VersionHeader + ": 1.1.0", nil},
 		{"GET", path("a", ""), "", protocol.VersionHeader + ": 1.3.0-rc.1\nAccept-Encoding: gzip", nil},
 		{"HEAD", path("a", ""), "", at(""), nil},
-		{"GET", path("c", ""), "", at("If-None-Match: *"), nil},
+		{"GET", nobody, "", at("If-None-Match: *"), nil},
 		{"GET", "/v1/d_", "", at(""), nil},
 		// A route the description lacks, of a retired version: 410 before
 		// routing (PROTOCOL.md §11.4 rule 0), the method included.
 		{"GET", "/v1/x/y/z", "", "", nil},
 		{"0", "/v1/0", "", "", []byte("0")},
-		{"PUT", path("a", "/prekey"), pass("a"), at(""), js(protocol.PrekeyRequest{Prekey: read("a/prekey-2.txt"), PrekeySignature: read("a/prekey-2.txt.sig")})},
+		{"PUT", path("a", "/prekey"), pass("a"), at(""), js(protocol.PrekeyRequest{Prekey: read("a/prekey-2.txt"), PrekeySignature: read("a/prekey-2.txt.sig"),
+			Certificate: read("a/work.cert"), CertificateSignature: read("a/work.cert.sig")})},
 		{"PUT", path("a", "/revocation"), "", at(""), js(protocol.Revocations{Identity: read("a/identity.doc"), RevokedCertificates: read("a/revoked-certs.txt"), RevokedCertificatesSignature: read("a/revoked-certs.sig")})},
 		{"PUT", path("a", "/revocation"), "", at(""), js(protocol.Revocations{Identity: read("a/identity.doc"), Revocation: read("a/revoke.sig")})},
 		{"GET", path("a", "/revocation"), "", at(""), nil},

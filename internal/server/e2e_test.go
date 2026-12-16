@@ -52,6 +52,13 @@ type env struct {
 	inMemory *http.Client
 	mu       sync.Mutex
 	middle   func(w http.ResponseWriter, r *http.Request, next http.Handler)
+	// signed holds each pass passFor made, by its signer's key, its rank,
+	// its mailbox, its server and its time, so that a pass asked for again at
+	// the same clock is the same value, as a client keeps the pass it signed:
+	// ML-DSA signs hedged, so a pass signed twice is two values (PROTOCOL.md
+	// §3.2), and the server remembers a pass by its value.
+	signedMu sync.Mutex
+	signed   map[string]string
 }
 
 func relaxed() Limits {

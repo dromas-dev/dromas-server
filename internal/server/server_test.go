@@ -263,15 +263,33 @@ func (s *signer) sign(t testing.TB, message []byte) []byte {
 	return sig
 }
 
+// request is a renewal of statement, signed by s with sig, its certificate
+// beside it where s is a working key.
+func (s *signer) request(statement, sig []byte) protocol.PrekeyRequest {
+	cert, certSig := s.certificate()
+	return protocol.PrekeyRequest{Prekey: statement, PrekeySignature: sig, Certificate: cert, CertificateSignature: certSig}
+}
+
 // passFor is a pass of mailbox a for the server called name, signed at the
 // test's clock by signer: the identity, or a working key under its
 // certificate.
 func (e *env) passFor(s *signer, a protocol.Address, name string) string {
 	e.t.Helper()
-	auth, _, err := protocol.NewPass(s.key, a, s.rank(), name, e.clock.Now())
+	now := e.clock.Now()
+	k := fmt.Sprintf("%x %d %s %s %d", s.key.PublicKey().Bytes(), s.rank(), a, name, now.Unix())
+	e.signedMu.Lock()
+	defer e.signedMu.Unlock()
+	if auth, ok := e.signed[k]; ok {
+		return auth
+	}
+	auth, _, err := protocol.NewPass(s.key, a, s.rank(), name, now)
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	if e.signed == nil {
+		e.signed = map[string]string{}
+	}
+	e.signed[k] = auth
 	return auth
 }
 
@@ -1127,9 +1145,9 @@ func TestTheServerReadsItsHostAsAServerName(t *testing.T) {
 
 // A statement names its signer's rank, and any other makes it invalid
 // (PROTOCOL.md §5.2, §6), at a registration and at a renewal: a statement
-// signed under one certificate of a working key, carried beside a later
-// certificate of that key, verifies under the later one's key, and its
-// rank line is what refuses it.
+// whose rank is not the serial of the certificate beside it, signed by that
+// certificate's working key, verifies under that key, and its rank line is
+// what refuses it.
 func TestAStatementNamesItsSignersRank(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, relaxed())
@@ -1174,7 +1192,7 @@ func TestAStatementNamesItsSignersRank(t *testing.T) {
 		return e.do("PUT", r.path("/prekey"), protocol.PrekeyRequest{Prekey: p.Statement(), PrekeySignature: by.sign(t, p.Statement()),
 			Certificate: cert, CertificateSignature: certSig}, e.passFor(r.signer, addr, e.name()))
 	}
-	e.want(upload(old, later), http.StatusBadRequest, protocol.CodeInvalidKey)
+	e.want(upload(statement(1500, 1), later), http.StatusBadRequest, protocol.CodeInvalidKey)
 	e.want(upload(statement(2000, 1), later), http.StatusOK, "")
 }
 

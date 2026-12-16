@@ -416,7 +416,11 @@ func TestAPassHasOneSignature(t *testing.T) {
 		}
 	}
 	// A second signature of the same statement, at the same clock.
-	again := e.pass(b)
+	w := worker(t, b)
+	again, _, err := protocol.NewPass(w.key, b.Address(), w.rank(), e.name(), e.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if again == pass {
 		t.Fatal("two signatures of one pass statement are the same bytes: the signer is not hedged")
 	}

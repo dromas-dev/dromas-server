@@ -84,7 +84,7 @@ func TestRevokedCertificates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	asRevocation, err := protocol.Sign(r.signer.key, good.RevokedCertificates)
+	ofAddress, err := protocol.SignRevocation(r.signer.key, r.id.Address())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestRevokedCertificates(t *testing.T) {
 	}{
 		"a working key of the mailbox, under its certificate": {protocol.Revocations{Identity: r.id.Document(), RevokedCertificates: good.RevokedCertificates, RevokedCertificatesSignature: byWork}, protocol.CodeInvalidRevocation},
 		"another mailbox's, with this mailbox's document":     {protocol.Revocations{Identity: r.id.Document(), RevokedCertificates: theirs.RevokedCertificates, RevokedCertificatesSignature: theirs.RevokedCertificatesSignature}, protocol.CodeInvalidRevocation},
-		"the identity's signature in another namespace":       {protocol.Revocations{Identity: r.id.Document(), RevokedCertificates: good.RevokedCertificates, RevokedCertificatesSignature: asRevocation}, protocol.CodeInvalidRevocation},
+		"the identity's revocation of the address beside it":  {protocol.Revocations{Identity: r.id.Document(), RevokedCertificates: good.RevokedCertificates, RevokedCertificatesSignature: ofAddress}, protocol.CodeInvalidRevocation},
 		"a blank line after it, which the identity signed":    {protocol.Revocations{Identity: r.id.Document(), RevokedCertificates: blank, RevokedCertificatesSignature: blankSig}, protocol.CodeInvalidRevocation},
 		"another mailbox's whole record":                      {theirs, protocol.CodeIdentityMismatch},
 		"a statement and no signature":                        {[]byte(`{"identity":"` + string(mustJSONBytes(t, r.id.Document())) + `","revoked_certificates":"eA=="}`), protocol.CodeInvalidRequest},
@@ -318,7 +318,7 @@ func TestTheClientRevokesItsEarlierCertificates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.want(e.do("PUT", "/v1/"+a.Address().String()+"/prekey", protocol.PrekeyRequest{Prekey: top.Statement(), PrekeySignature: sig}, e.passFor(taken, a.Address(), e.name())), 401, protocol.CodeCertificateRevoked)
+	e.want(e.do("PUT", "/v1/"+a.Address().String()+"/prekey", taken.request(top.Statement(), sig), e.passFor(taken, a.Address(), e.name())), 401, protocol.CodeCertificateRevoked)
 
 	send(t, a, b, "under A's second certificate")
 	res := receive(t, b)
@@ -348,7 +348,7 @@ func TestAPrekeyAtTheHighestSerialDoesNotEndTheAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.want(e.do("PUT", "/v1/"+a.Address().String()+"/prekey", protocol.PrekeyRequest{Prekey: top.Statement(), PrekeySignature: sig}, e.passFor(taken, a.Address(), e.name())), 200, "")
+	e.want(e.do("PUT", "/v1/"+a.Address().String()+"/prekey", taken.request(top.Statement(), sig), e.passFor(taken, a.Address(), e.name())), 200, "")
 	send(t, b, a, "encrypted to the prekey the thief published")
 	if _, err := a.Rekey(ctx); err != nil {
 		t.Fatalf("a renewal after a prekey at the highest serial: %v", err)
@@ -477,7 +477,7 @@ func TestTheRemedyRenewsWhenATakerSpentTheDaysRenewals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return e.do("PUT", "/v1/"+a.Address().String()+"/prekey", protocol.PrekeyRequest{Prekey: p.Statement(), PrekeySignature: sig}, e.passFor(taken, a.Address(), e.name()))
+		return e.do("PUT", "/v1/"+a.Address().String()+"/prekey", taken.request(p.Statement(), sig), e.passFor(taken, a.Address(), e.name()))
 	}
 	for i := range l.RenewalsPerDay {
 		e.want(thief(serial+uint64(i)+1), 200, "")
