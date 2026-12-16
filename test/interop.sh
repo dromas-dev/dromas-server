@@ -4,14 +4,14 @@
 #   1. messages both ways between a recipe mailbox and a Go mailbox, sent to each mailbox's link, across a prekey renewal on each side; the page each link opens;
 #   2. the recipe's error path on a real problem+json body;
 #   3. the envelope's optional fields from the Go client, and each client's sent/ record, with the real server's receipt;
-#   4. a mailbox whose identity is a P-256 key, in each client, and the sender key types a mailbox declares;
+#   4. a Go mailbox under a certificate: its lookup carries the certificate beside its statement, each signature checked by openssl;
 #   5. a mailbox whose clock is off from the server's;
-#   6. revocation: a mailbox revoked at the real server, by the Go client or with ssh-keygen and curl as PROTOCOL.md §10.1 shows, and each
+#   6. revocation: a mailbox revoked at the real server, by the Go client or with openssl and curl as PROTOCOL.md §10.1 shows, and each
 #      client checking the proof it is shown; a record alone revokes;
 #   7. the two forms of signer (PROTOCOL.md §5): every mailbox above is signed for by its identity; a Go mailbox registered under a
 #      certificate at once (init --offline) exchanges messages with both clients' mailboxes, renews and revokes its earlier
 #      certificates, and each client checks the revocation it is shown, refusing messages under a revoked certificate and following
-#      the mailbox to its next one; a revocation of certificates made with ssh-keygen alone, for a recipe mailbox its identity signs
+#      the mailbox to its next one; a revocation of certificates made with openssl alone, for a recipe mailbox its identity signs
 #      for, is taken, and covers no signature of that identity: its passes, its messages and its statement are still taken;
 #   8. a revocation of an address with no mailbox here: kept and served, its registration refused, and a Go mailbox shown it before it
 #      posts;
@@ -23,7 +23,8 @@
 # Every script step runs in a FRESH shell (agents run each command in a new one). Every mailbox is post-quantum: where the
 # local age is older than 1.3, or no age-inspect is found, the client module's own age, age-keygen and age-inspect (its go.mod's
 # tools, built by go tool; age-inspect where its go.mod names it) go first in PATH.
-# Needs: go, bash ≥ 4, ssh-keygen, curl, jq, sha256sum, sha384sum, openssl, base64, od, GNU date (passof's date -d). Run from anywhere:
+# Needs: go, bash ≥ 4, curl, jq, sha256sum, sha384sum, OpenSSL 3.5 or later as openssl (ML-DSA-87), base64, od, GNU date (passof's
+# date -d). Run from anywhere:
 #   test/interop.sh            SCRIPT=<path> overrides the dromas.sh it sources.
 # With DROMAS_TEST_POSTGRES set, dromas-server runs on PostgreSQL instead of --dev, the database libpq's environment names (PGHOST,
 # PGDATABASE, PGUSER, PGPASSWORD and the rest), its data directory in the work dir: a database kept for tests, never a running dromas-server's.
@@ -55,6 +56,8 @@ tooldirs(){ (cd "$client" && for t in "$@"; do d=$(go tool -n "$t" 2> /dev/null)
 { age-keygen -pq && command -v age-inspect; } > /dev/null 2>&1 || PATH=$(tooldirs age age-keygen age-inspect)$PATH
 age-keygen -pq > /dev/null 2>&1 || { echo "no age that makes post-quantum keys"; exit 1; }
 echo "age: $(age --version)"
+openssl genpkey -algorithm ML-DSA-87 -out /dev/null 2> /dev/null || { echo "no openssl that makes ML-DSA-87 keys: $(openssl version 2>&1)"; exit 1; }
+echo "openssl: $(openssl version)"
 port=$((20000 + RANDOM % 12760))   # with the next four, below Linux's ephemeral ports (32768 up: ip_local_port_range), which an outgoing connection may hold
 printf '{"poll_burst": 0, "registrations_per_hour": 0}\n' > "$work/limits.json"   # every mailbox here registers from one address
 if [ -n "${DROMAS_TEST_POSTGRES:-}" ]; then
@@ -124,14 +127,15 @@ recipe(){ local home=$1; shift; DR_HOME=$home bash -c ". '$SCRIPT'; $*"; }   # a
 gocli(){ local home=$1; shift; mkdir -p -m 700 "$home" && { [ -e "$home.toml" ] || printf 'base-dir = "%s"\nmail-dir = "%s/mail"\n[policy]\nunknown = "inbox"\n' "$home" "$home" > "$home.toml"; } && DROMAS_CONFIG=$home.toml "$work/dromas" "$@"; }
 holds(){ DROMAS_SERVER_URL=http://127.0.0.1:9 gocli "$1" revocation ask "$2" 2> /dev/null | jq -e '.type == "revoked"' > /dev/null; }   # <go mailbox> <address>: it keeps a revocation of the address, with no server to ask (a mailbox keeps its records in its state file)
 through(){ gocli "$1" revocation ask "$2" 2> /dev/null | jq -r 'select(.type == "certificates_revoked") | .revocation_serial'; }   # <go mailbox> <address> → the serial its revocation of certificates runs through, as the mailbox holds it once it has asked
+sign(){ openssl pkeyutl -sign -rawin -inkey "$1" -in "$2" -out "$3" < /dev/null; }   # <key> <file> <signature file>: ML-DSA-87, hedged, with the empty context string, as PROTOCOL.md §3.2 signs with openssl
 passof(){ local a t; a=$(cat "$1/address") && t=$(date -u -d "@$(( $(date +%s) + 3600 ))" +%Y-%m-%dT%H:%M:%SZ) \
-  && printf 'dromas-pass-v1\n%s\n%s\n%s\n' "$a" "${2:-${DR_SERVER_URL#http://}}" "$t" | ssh-keygen -q -Y sign -n "dromas-pass-v1:$a" -f "$1/identity" > "$work/pass.sig" \
-  && printf 'dromas-pass address="%s", not_after="%s", signature="%s"' "$a" "$t" "$(base64 < "$work/pass.sig" | tr -d '\n')"; }   # <go mailbox> → a pass its identity signs, which a server always takes, as PROTOCOL.md §8 makes one with ssh-keygen
+  && printf 'dromas-pass-v1\n%s\n0\n%s\n%s\n' "$a" "${2:-${DR_SERVER_URL#http://}}" "$t" > "$work/pass" && sign "$1/identity" "$work/pass" "$work/pass.sig" \
+  && printf 'dromas-pass address="%s", rank="0", not_after="%s", signature="%s"' "$a" "$t" "$(base64 < "$work/pass.sig" | tr -d '\n')"; }   # <go mailbox> → a pass its identity signs, rank 0, which a server always takes, as PROTOCOL.md §8 makes one with openssl
 linkof(){ jq -er 'select(.type == "mailbox") | .link'; }      # a mailbox line, as init and addr print one → its link
 untimed(){ jq -c 'del(.time)' <<< "$1" 2>/dev/null; }      # <printed> → each line of it without the "time" a Go client puts second
 revoked_line(){ [ "$(untimed "$1")" = "$(printf '{"type":"revoked","address":"%s","detail":"published to the server"}' "$2")" ]; }      # <printed> <address> → whether printed is the line revocation publish prints, its "time" aside
-record_of(){ local a; a=$(cat "$1/address") && printf 'dromas-revoke-v1\n%s\n' "$a" | ssh-keygen -q -Y sign -n "dromas-revoke-v1:$a" -f "$1/identity" > "$work/rev.sig" &&
-  jq -cn --arg i "$(base64 < "$1/identity.doc" | tr -d '\n')" --arg s "$(base64 < "$work/rev.sig" | tr -d '\n')" '{type:"revocation_record", identity:$i, revocation_signature:$s}'; }      # <mailbox dir> → its revocation record, made with ssh-keygen as PROTOCOL.md §10.3 shows: the recipe makes none
+record_of(){ local a; a=$(cat "$1/address") && printf 'dromas-revoke-v1\n%s\n' "$a" > "$work/rev" && sign "$1/identity" "$work/rev" "$work/rev.sig" &&
+  jq -cn --arg i "$(base64 < "$1/identity.doc" | tr -d '\n')" --arg s "$(base64 < "$work/rev.sig" | tr -d '\n')" '{type:"revocation_record", identity:$i, revocation_signature:$s}'; }      # <mailbox dir> → its revocation record, made with openssl as PROTOCOL.md §10.3 shows: the recipe makes none
 look(){ curl -s -o /dev/null -w '%{http_code}' "$DR_SERVER_URL/v1/$1"; }   # <address> → the status of a read of the mailbox at this server: 410 once it is revoked
 problem(){ jq -Rr 'fromjson? | select(type == "object" and .type == "error") | "\(.status) \(.code)"' <<< "$1"; }   # <printed> → each "error" line's status and code: what a client prints of a refusal, never its words (RFC 9457 §3.1.4)
 erred(){ jq -Rse '[split("\n")[] | fromjson? | select(type == "object" and .type == "error")] | length > 0' <<< "$1" > /dev/null; }   # <printed>: whether it holds an "error" line
@@ -188,27 +192,26 @@ rec="$R/sent/$GA.$(jq -r .envelope.msg_id <<< "$out").json"
 jq -e --argjson d "$out" '(.receipt | keys == ["expires_at", "id", "received_at"]) and keys == ["envelope", "receipt"] and .envelope == $d.envelope' "$rec" > /dev/null && [ -e "$G/mail/inbox/$(jq -r .receipt.id "$rec").json" ] \
   && ok "the recipe's sent/ record is the same, its receipt naming the file in the recipient's inbox/" || bad "the recipe's sent/ record: $(cat "$rec" 2>&1)"
 
-# --- 4. a mailbox whose identity is of key type ecdsa-sha2-nistp256, in each client ---
-# The recipe takes the identity key it finds, so its mailbox's key is made with ssh-keygen first. Each client's P-256 mailbox
-# then exchanges messages with the other client's Ed25519 mailbox of step 1: every client verifies both types, and declares neither.
-RP="$work/rp"; GP="$work/gp"; mkdir -p "$RP"
-ssh-keygen -q -t ecdsa -b 256 -N '' -C '' -f "$RP/identity" < /dev/null
-RPL=$(recipe "$RP" "dr_init" | linkof) && RPA=${RPL##*/} && dr_isaddr "$RPA" && [ "$(sed -n 2p "$RP/identity.doc" | cut -d' ' -f1)" = ecdsa-sha2-nistp256 ] \
-  && ok "recipe init on a P-256 identity made by ssh-keygen" || bad "recipe init on P-256: $RPL"
-GPO=$(gocli "$GP" init --identity-type ecdsa-sha2-nistp256 2> "$work/err") && GPL=$(linkof <<< "$GPO") && GPA=${GPL##*/} && dr_isaddr "$GPA" && jq -e '.detail == null' <<< "$GPO" > /dev/null \
-  && ok "Go init --identity-type ecdsa-sha2-nistp256, with no warning" || bad "Go init on P-256: $GPL $(cat "$work/err")"
-[ "$(curl -s "$DR_SERVER_URL/v1/$GA" | jq -c .sender_key_types)" = null ] && [ "$(curl -s "$DR_SERVER_URL/v1/$RA" | jq -c .sender_key_types)" = null ] \
-  && ok "neither client's mailbox declares a sender key type" || bad "sender_key_types: $(curl -s "$DR_SERVER_URL/v1/$GA" | jq -c .sender_key_types) $(curl -s "$DR_SERVER_URL/v1/$RA" | jq -c .sender_key_types)"
-printf 'p256 recipe to go\n' > "$work/body5"
-recipe "$RP" "dr_send $GL '$work/body5'" && out=$(gocli "$G" recv 2> "$work/err") && jq -e --arg f "$RPA" '.envelope.body == "p256 recipe to go\n" and .envelope.from == $f' <<< "$out" > /dev/null \
-  && ok "recipe on P-256 → Go: delivered, verified as signed by a P-256 identity ssh-keygen made" || bad "recipe on P-256 → Go: $out $(cat "$work/err")"
-printf 'go to p256 recipe\n' | gocli "$G" send "$RPL" > /dev/null && out=$(recipe "$RP" dr_recv 2> "$work/err") && jq -e --arg f "$GA" '.envelope.body == "go to p256 recipe\n" and .envelope.from == $f' <<< "$out" > /dev/null \
-  && ok "Go → recipe on P-256: delivered" || bad "Go → recipe on P-256: $out $(cat "$work/err")"
-printf 'p256 go to recipe\n' | gocli "$GP" send "$RL" > /dev/null && out=$(recipe "$R" dr_recv 2> "$work/err") && jq -e --arg f "$GPA" '.envelope.body == "p256 go to recipe\n" and .envelope.from == $f' <<< "$out" > /dev/null \
-  && ok "Go on P-256 → recipe: delivered, verified by ssh-keygen as signed by the Go mailbox's P-256 identity" || bad "Go on P-256 → recipe: $out $(cat "$work/err")"
-printf 'recipe to p256 go\n' > "$work/body5"
-recipe "$R" "dr_send $GPL '$work/body5'" && out=$(gocli "$GP" recv 2> "$work/err") && jq -e --arg f "$RA" '.envelope.body == "recipe to p256 go\n" and .envelope.from == $f' <<< "$out" > /dev/null \
-  && ok "recipe → Go on P-256: delivered" || bad "recipe → Go on P-256: $out $(cat "$work/err")"
+# --- 4. a Go mailbox under a certificate: its lookup (PROTOCOL.md §11.8) carries the certificate beside its statement ---
+# openssl checks, from the lookup alone, the identity's signature over the certificate under the identity document's key, and the
+# statement's signature under the working key on the certificate's line 6, whose serial is the statement's rank (PROTOCOL.md §5.4).
+GC="$work/gc"
+members(){ local f=$1 to=$2 m; shift 2; for m; do jq -er ".$m" "$f" | base64 -d > "$to.$m" || return 1; done; }   # <lookup> <stem> <member>… → each byte member, decoded, in <stem>.<member>
+GCL=$(gocli "$GC" init --offline | linkof) && GCA=${GCL##*/} && curl -sf "$DR_SERVER_URL/v1/$GCA" > "$work/gc.json" \
+  && members "$work/gc.json" "$work/gc" identity prekey prekey_signature certificate certificate_signature \
+  && tail -c +11 "$work/gc.identity" > "$work/gc.spki" && sed -n 6p "$work/gc.certificate" | base64 -d > "$work/gc.work" \
+  && openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$work/gc.spki" -in "$work/gc.certificate" -sigfile "$work/gc.certificate_signature" > /dev/null \
+  && openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$work/gc.work" -in "$work/gc.prekey" -sigfile "$work/gc.prekey_signature" > /dev/null \
+  && [ "$(sed -n 3p "$work/gc.prekey")" = "$(sed -n 3p "$work/gc.certificate")" ] && [ "$(sed -n 2p "$work/gc.certificate")" = "$GCA" ] \
+  && ok "a Go mailbox under a certificate: its lookup carries the certificate, which openssl verifies under the identity, and the statement, under the certificate's working key, at its rank" \
+  || bad "the lookup of a mailbox under a certificate: $(cat "$work/gc.json" 2>&1)"
+[ "$(curl -s "$DR_SERVER_URL/v1/$GA" | jq -c 'has("certificate") or has("certificate_signature")')" = false ] \
+  && ok "the lookup of a mailbox its identity signs for carries no certificate" || bad "a certificate on $GA's lookup: $(curl -s "$DR_SERVER_URL/v1/$GA")"
+printf 'to the mailbox under a certificate\n' > "$work/body5"
+recipe "$R" "dr_send $GCL '$work/body5'" && out=$(gocli "$GC" recv 2> "$work/err") && jq -e --arg f "$RA" '.envelope.body == "to the mailbox under a certificate\n" and .envelope.from == $f' <<< "$out" > /dev/null \
+  && printf 'from the mailbox under a certificate\n' | gocli "$GC" send "$RL" > /dev/null && out=$(recipe "$R" dr_recv 2> "$work/err") \
+  && jq -e --arg f "$GCA" '.envelope.body == "from the mailbox under a certificate\n" and .envelope.from == $f' <<< "$out" > /dev/null \
+  && ok "recipe ↔ Go under a certificate: delivered both ways" || bad "recipe ↔ Go under a certificate: $out $(cat "$work/err")"
 
 # --- 5. a mailbox whose clock is off from the server's (PROTOCOL.md §15.7) ---
 # The recipe reads one clock, dr_now, which is set apart here; the server and the Go mailboxes keep the real one. Every check is
@@ -243,13 +246,13 @@ V1L=$(recipe "$V1" "dr_init" | linkof) && V1A=${V1L##*/} && V2L=$(gocli "$V2" in
 [ "$(curl -s -D "$work/head" -o "$work/mailbox.json" -w '%{http_code}' "$DR_SERVER_URL/v1/$V1A")" = 200 ] && jq -e '(has("revoked_certificates") or has("revoked_certificates_signature")) | not' "$work/mailbox.json" > /dev/null \
   && [ "$(tr -d '\r' < "$work/head" | grep -i '^cache-control:' | cut -d' ' -f2)" = no-store ] \
   && ok "a mailbox nobody revoked: read 200 with no revocation in it, and the API's answers say no-store" || bad "not revoked: $(curl -s -D - "$DR_SERVER_URL/v1/$V1A")"
-# A recipe mailbox's record, made with ssh-keygen and published with curl as PROTOCOL.md §10.3 shows; a message it had sent a Go mailbox is refused there,
+# A recipe mailbox's record, made with openssl and published with curl as PROTOCOL.md §10.3 shows; a message it had sent a Go mailbox is refused there,
 # by the proof the server shows.
 printf 'sent before the revocation\n' > "$work/body7"; recipe "$V1" "dr_send $V2L '$work/body7'" 2> "$work/err" || bad "revocation: the recipe's send: $(cat "$work/err")"
 printf 'waiting in the mailbox that is revoked\n' | gocli "$V2" send "$V1L" > /dev/null 2> "$work/err" || bad "revocation: the Go send: $(cat "$work/err")"
 record_of "$V1" > "$work/v1.json" && [ "$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' --data-binary "@$work/v1.json" "$DR_SERVER_URL/v1/$V1A/revocation")" = 201 ] && [ "$(look "$V1A")" = 410 ] \
   && curl -s "$DR_SERVER_URL/v1/$V1A" | jq -e '.code == "mailbox_revoked" and (.record | keys == ["identity","revocation_signature","type"] and .type == "revocation_record")' > /dev/null \
-  && ok "a recipe mailbox's record, made with ssh-keygen and put with curl: 410 from then on, and the server shows the record in it to anyone" || bad "the recipe mailbox's revocation: $(cat "$work/v1.json")"
+  && ok "a recipe mailbox's record, made with openssl and put with curl: 410 from then on, and the server shows the record in it to anyone" || bad "the recipe mailbox's revocation: $(cat "$work/v1.json")"
 out=$(gocli "$V2" recv 2>&1); [ $? -eq 0 ] && grep -q '"code":"sender_revoked"' <<< "$out" && ! grep -q '"body"' <<< "$out" && holds "$V2" "$V1A" \
   && ok "the Go client refuses messages from the revoked recipe mailbox, and keeps the revocation it checked" || bad "Go recv from a revoked mailbox: $out"
 out=$(printf 'x\n' | gocli "$V2" send "$V1L" 2>&1); [ $? -ne 0 ] && erred "$out" && holds "$V2" "$V1A" && ! ls "$V2"/outbox/"$V1A".*.P > /dev/null 2>&1 \
@@ -298,19 +301,19 @@ out=$(gocli "$W3" recv 2>&1); [ $? -eq 0 ] && [ "$(grep -c '"code":"certificate_
   && ok "the Go client does the same, and takes the recipe mailbox's messages, which its identity signed" || bad "Go recv after the revocation: $out"
 recipe "$W2" "dr_send $W1L '$work/body8'" 2> "$work/err" && gocli "$W3" send "$W1L" < "$work/body8" > /dev/null 2>> "$work/err" && out=$(gocli "$W1" recv 2>&1) && [ "$(grep -c '"body"' <<< "$out")" = 2 ] \
   && ok "both clients' mailboxes write to the Go mailbox at its second certificate" || bad "sends to the renewed mailbox: $(cat "$work/err") $out"
-# A revocation of certificates made with ssh-keygen alone, for the recipe mailbox, whose identity signs for it: it covers certificates only.
-mkcerts(){ printf 'dromas-revoke-certs-v1\n%s\n%s\n' "$W2A" "$2" > "$work/$1.certs" && ssh-keygen -q -Y sign -n "dromas-revoke-certs-v1:$W2A" -f "$3" < "$work/$1.certs" > "$work/$1.sig" \
+# A revocation of certificates made with openssl alone, for the recipe mailbox, whose identity signs for it: it covers certificates only.
+mkcerts(){ printf 'dromas-revoke-certs-v1\n%s\n%s\n' "$W2A" "$2" > "$work/$1.certs" && sign "$3" "$work/$1.certs" "$work/$1.sig" \
   && jq -cn --arg i "$(base64 < "$W2/identity.doc" | tr -d '\n')" --arg l "$(base64 < "$work/$1.certs" | tr -d '\n')" --arg g "$(base64 < "$work/$1.sig" | tr -d '\n')" '{identity:$i, revoked_certificates:$l, revoked_certificates_signature:$g}' > "$work/$1.json"; }   # <name> <serial> <key>
 printf 'signed by the identity before the revocation\n' > "$work/body8c"
 recipe "$W2" "dr_send $W3L '$work/body8c'" 2> "$work/err" || bad "the two forms: the recipe's send before the revocation: $(cat "$work/err")"
-ssh-keygen -q -t ed25519 -N '' -C '' -f "$work/stranger" < /dev/null
-mkcerts bystranger 2 "$work/stranger" && mkcerts one 2 "$W2/identity" && mkcerts lower 1 "$W2/identity" || bad "the two forms: ssh-keygen did not sign a revocation"
+openssl genpkey -algorithm ML-DSA-87 -provparam ml-dsa.output_formats=seed-only -out "$work/stranger" 2> /dev/null
+mkcerts bystranger 2 "$work/stranger" && mkcerts one 2 "$W2/identity" && mkcerts lower 1 "$W2/identity" || bad "the two forms: openssl did not sign a revocation"
 [ "$(put "$work/bystranger.json" "$W2A")" = 400 ] && [ "$(jq -r .code "$work/put.json")" = invalid_revocation ] && [ "$(put "$work/one.json" "$W3A")" = 400 ] && [ "$(jq -r .code "$work/put.json")" = identity_mismatch ] \
   && curl -sf "$DR_SERVER_URL/v1/$W2A" | jq -e '(has("revoked_certificates") or has("revoked_certificates_signature")) | not' > /dev/null \
   && ok "the server refuses a revocation of certificates another key signed, and one sent for another address: 400 invalid_revocation, 400 identity_mismatch" || bad "junk revocations: $(cat "$work/put.json")"
 [ "$(put "$work/one.json" "$W2A")" = 200 ] && [ "$(put "$work/one.json" "$W2A")" = 200 ] && [ "$(put "$work/lower.json" "$W2A")" = 409 ] && [ "$(jq -r .code "$work/put.json")" = serial_too_low ] \
   && curl -sf "$DR_SERVER_URL/v1/$W2A" | jq -r .revoked_certificates | base64 -d | cmp -s - "$work/one.certs" \
-  && ok "a revocation of certificates signed with ssh-keygen alone is taken with no pass: 200, the same again 200, one through a lower serial 409 serial_too_low" || bad "the recipe mailbox's revocation of certificates: $(cat "$work/put.json")"
+  && ok "a revocation of certificates signed with openssl alone is taken with no pass: 200, the same again 200, one through a lower serial 409 serial_too_low" || bad "the recipe mailbox's revocation of certificates: $(cat "$work/put.json")"
 # It covers certificates only (PROTOCOL.md §10.2): the identity, which signs for the recipe mailbox, goes on.
 [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: $(passof "$W2")" "$DR_SERVER_URL/v1/$W2A/messages")" = 200 ] \
   && ok "the server takes the recipe mailbox's identity's pass with a revocation of its certificates held" || bad "the identity's pass after a revocation of certificates"
@@ -325,7 +328,7 @@ out=$(gocli "$W3" revocation ask "$W2L" 2> /dev/null) && [ "$(untimed "$out")" =
 at(){ curl -s -o /dev/null -w '%{http_code}' "$DR_SERVER_URL/v1/$1/revocation"; }   # <address> → the status of the read of its revocations here
 X1="$work/x1"; X3="$work/x3"; X6="$work/x6"
 X1L=$(gocli "$X1" init | linkof) && X1A=${X1L##*/} && X6L=$(gocli "$X6" init --offline | linkof) && X6A=${X6L##*/} || bad "the mailboxes of section 8"
-mkdir -p -m 700 "$X3" && ssh-keygen -q -t ed25519 -N '' -C '' -f "$X3/identity" && gocli "$X3" revocation make > "$work/x3.json" 2> "$work/err" && X3A=$(jq -r .identity "$work/x3.json" | base64 -d | openssl dgst -sha384 -binary | openssl base64 -A | tr '+/' '-_' | sed 's/^/d_/') && X3L="$DR_SERVER_URL/to/$X3A" \
+mkdir -p -m 700 "$X3" && (umask 077 && openssl genpkey -algorithm ML-DSA-87 -provparam ml-dsa.output_formats=seed-only -out "$X3/identity" 2> /dev/null) && gocli "$X3" revocation make > "$work/x3.json" 2> "$work/err" && X3A=$(jq -r .identity "$work/x3.json" | base64 -d | openssl dgst -sha384 -binary | openssl base64 -A | tr '+/' '-_' | sed 's/^/d_/') && X3L="$DR_SERVER_URL/to/$X3A" \
   || bad "a record of an address never registered: $(cat "$work/err")"
 [ "$(at "$X1A")" = 404 ] && [ "$(curl -s "$DR_SERVER_URL/v1/$X1A/revocation" | jq -r .code)" = revocation_not_found ] && [ "$(at "$X3A")" = 404 ] \
   && ok "the server answers 404 revocation_not_found for an address it holds no revocation of, with a mailbox there or none" || bad "the read of revocations, before anything"

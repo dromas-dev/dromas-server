@@ -96,6 +96,17 @@ func forgeRecord(e *env, r *raw) string {
 	return pass
 }
 
+// onRecord is r's registration of statement serial, carrying the certificate
+// r's record holds, whatever it is: an identical retry of the record
+// (PROTOCOL.md §2.3).
+func onRecord(e *env, r *raw, serial uint64) protocol.RegisterRequest {
+	e.t.Helper()
+	b := mustMailbox(e.t, e, r.id.Address())
+	req := r.registration(serial)
+	req.Certificate, req.CertificateSignature = b.Certificate, b.CertificateSig
+	return req
+}
+
 // notCurrentNaming is wantNotCurrent, and the detail names the same number
 // as the member: fail sets the member from the value it formats.
 func (e *env) notCurrentNaming(r reply, n uint64) {
@@ -115,13 +126,16 @@ func TestARegistrationOfANewMailboxNamesItsStatementsCertificate(t *testing.T) {
 	r.prekey(5, e.clock.Now().Add(protocol.MaxPrekeyLifetime), nil)
 	r.certify(1)
 	for name, pass := range map[string]string{
-		"under certificate 1, below":       r.pass(1),
-		"under certificate 6, above":       e.passFor(r.certify(6), r.id.Address(), e.name()),
-		"under certificate 5, another one": e.passFor(r.certify(5), r.id.Address(), e.name()),
+		"under certificate 1, below": r.pass(1),
+		"under certificate 6, above": e.passFor(r.certify(6), r.id.Address(), e.name()),
 	} {
 		t.Logf("register %s", name)
 		e.notCurrentNaming(e.do("PUT", r.path(""), r.registration(5), pass), 5)
 	}
+	// A pass naming the statement's certificate's serial, by another
+	// certificate of that serial, is no pass of the signer the call takes:
+	// invalid_pass (PROTOCOL.md §8).
+	e.want(e.do("PUT", r.path(""), r.registration(5), e.passFor(r.certify(5), r.id.Address(), e.name())), 401, protocol.CodeInvalidPass)
 	e.want(e.do("PUT", r.path(""), r.registration(5), r.pass(5)), 201, "")
 
 	// An address whose identity revoked certificates before it registered
@@ -148,7 +162,8 @@ func TestARegistrationOfAMailboxNotInMemoryNamesItsCurrentCertificate(t *testing
 		e.notCurrentNaming(e.do("PUT", r.path(""), r.registration(3), pass), 3)
 	}
 	e.want(e.do("PUT", r.path(""), r.registration(3), r.pass(3)), 200, "")
-	e.notCurrentNaming(e.do("PUT", r.path(""), r.registration(3), forgeRecord(e, r)), 3)
+	pass := forgeRecord(e, r)
+	e.notCurrentNaming(e.do("PUT", r.path(""), onRecord(e, r, 3), pass), 3)
 }
 
 // registered: the same, for a mailbox this process holds.
@@ -161,7 +176,8 @@ func TestARegistrationOfAMailboxInMemoryNamesItsCurrentCertificate(t *testing.T)
 		e.notCurrentNaming(e.do("PUT", r.path(""), r.registration(3), pass), 3)
 	}
 	e.want(e.do("PUT", r.path(""), r.registration(3), r.pass(3)), 200, "")
-	e.notCurrentNaming(e.do("PUT", r.path(""), r.registration(3), forgeRecord(e, r)), 3)
+	pass := forgeRecord(e, r)
+	e.notCurrentNaming(e.do("PUT", r.path(""), onRecord(e, r, 3), pass), 3)
 }
 
 // prekey, an identical retry: the mailbox's current certificate.
@@ -174,7 +190,10 @@ func TestAnIdenticalUploadNamesTheCurrentCertificate(t *testing.T) {
 		e.notCurrentNaming(e.do("PUT", r.path("/prekey"), r.upload(3), pass), 3)
 	}
 	e.want(e.do("PUT", r.path("/prekey"), r.upload(3), r.pass(3)), 200, "")
-	e.notCurrentNaming(e.do("PUT", r.path("/prekey"), r.upload(3), forgeRecord(e, r)), 3)
+	pass := forgeRecord(e, r)
+	held := onRecord(e, r, 3)
+	e.notCurrentNaming(e.do("PUT", r.path("/prekey"), protocol.PrekeyRequest{Prekey: held.Prekey, PrekeySignature: held.PrekeySignature,
+		Certificate: held.Certificate, CertificateSignature: held.CertificateSignature}, pass), 3)
 }
 
 // prekey, an upload: the new statement's certificate, not the mailbox's current
