@@ -1222,7 +1222,10 @@ func TestALeaderWhoHangsUpFailsNoLookup(t *testing.T) {
 		defer close(led)
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		// A HEAD, the lookup with no body (net/http's): a body written to the
+		// connection its caller closed is cut wherever the write meets the
+		// close, which the description holds no answer to.
+		req, _ := http.NewRequestWithContext(ctx, http.MethodHead, u, nil)
 		if resp, err := http.DefaultClient.Do(req); err == nil {
 			_ = resp.Body.Close()
 		}
