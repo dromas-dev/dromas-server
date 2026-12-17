@@ -29,8 +29,12 @@ box(){ n=$1; shift; env -u DROMAS_SERVER_URL -u DROMAS_CA_FILE HOME="$work/$n" X
 
 # Up, then Caddy's local root and a certificate served for localhost, then each service as it should be once its healthcheck has
 # run (dromas-server's runs at its default interval).
+held(){   # what holds ports 80 and 443 here, for a start that could not bind one
+  command -v ss > /dev/null && { sudo -n ss -Hltnp '( sport = :80 or sport = :443 )' 2> /dev/null || ss -Hltnp '( sport = :80 or sport = :443 )'; }
+  docker ps -a --format '{{.Names}} {{.Status}} {{.Ports}}'
+}
 up(){
-  compose up -d > "$work/up.log" 2>&1 || { bad "$1: docker compose up"; cat "$work/up.log"; return 1; }
+  compose up -d > "$work/up.log" 2>&1 || { bad "$1: docker compose up"; cat "$work/up.log"; held; return 1; }
   for _ in $(seq 60); do compose cp caddy:/data/caddy/pki/authorities/local/root.crt "$work/root.crt" > /dev/null 2>&1 && break; sleep 1; done
   for _ in $(seq 60); do curl -fsS --cacert "$work/root.crt" -o /dev/null https://localhost/v1/ 2> /dev/null && break; sleep 1; done
   curl -fsS --cacert "$work/root.crt" -o /dev/null https://localhost/v1/ && ok "$1: GET https://localhost/v1/ through Caddy" || { bad "$1: GET /v1/ through Caddy"; return 1; }
