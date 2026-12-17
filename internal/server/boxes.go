@@ -14,14 +14,14 @@ import (
 
 // registerLimit bounds a registration or prekey body: its largest, a
 // registration under a certificate, is about 21 KB in base64 (an identity
-// document of 2,624 bytes, a statement and a certificate statement of a few
-// hundred and 3,600, and two signatures of protocol.SignatureSize), so this is
+// document of 2,633 bytes, a statement and a certificate statement of a few
+// hundred and 3,640, and two signatures of protocol.SignatureSize), so this is
 // generous.
 const registerLimit = 64 << 10
 
 // hintDocument is what to do about an identity document the server does not
 // take as one.
-const hintDocument = "the identity document is \"dromas-v1\", LF, then the DER SubjectPublicKeyInfo of an ML-DSA-87 key, and nothing after: dromas init writes it"
+const hintDocument = "the identity document is \"" + protocol.IdentityTag + "\", LF, then the DER SubjectPublicKeyInfo of an ML-DSA-87 key, and nothing after: dromas init writes it"
 
 // register is PUT /v1/<address> (PROTOCOL.md §11.7). It is a call of a mailbox that
 // does not exist yet, so its address pays for it: its body is read only once

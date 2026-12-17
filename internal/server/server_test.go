@@ -940,12 +940,12 @@ func TestOwnerCalls(t *testing.T) {
 	e.want(e.do("GET", r.path("/messages"), nil, ahead), 200, "")
 }
 
-// An address in a path is "d_" and 64 characters of base64url, so a mailbox
-// has one URL: a first segment that begins with a letter and "_" names an
-// address, and any other form of one is no address, on every route that
-// names one, whoever calls; the address with a letter in the other case is
-// another address (PROTOCOL.md §4.2). A first segment that does not begin
-// with a letter and "_" names no route: the plain 404, whoever calls.
+// An address in a path is "d_" and 77 characters of lowercase base32,
+// compared exactly: a first segment that begins with a letter and "_" is in
+// an address's place, and any other text there is no address, on every route
+// that names one, whoever calls, the address with a letter in capitals among
+// them (PROTOCOL.md §4.2, §11.2). A first segment that does not begin with a
+// letter and "_" names no route: the plain 404, whoever calls.
 func TestAnAddressInAPathIsInItsOneForm(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, relaxed())
@@ -953,7 +953,7 @@ func TestAnAddressInAPathIsInItsOneForm(t *testing.T) {
 	pass := r.pass(1)
 	own := r.id.Address().String()
 	other := "/v1/D_" + own[2:]
-	for _, path := range []string{"/v1/e_" + own[2:], other, "/v1/" + own[:10] + "+" + own[11:], "/v1/" + own + "="} {
+	for _, path := range []string{"/v1/e_" + own[2:], other, "/v1/" + own[:10] + "+" + own[11:], "/v1/" + own + "=", "/v1/" + own[:78], "/v1/" + own[:40] + "1" + own[41:]} {
 		e.want(e.do("GET", path, nil, ""), 400, protocol.CodeInvalidAddress)
 	}
 	for _, c := range []struct{ method, path, pass string }{
@@ -971,8 +971,8 @@ func TestAnAddressInAPathIsInItsOneForm(t *testing.T) {
 		e.wantNoRoute(e.do("GET", path+"/messages", nil, pass))
 		e.wantNoRoute(e.do("PUT", path+"/prekey", r.upload(1), pass))
 	}
-	i := 2 + strings.IndexAny(own[2:], "abcdefghijklmnopqrstuvwxyz") // one letter in the other case
-	e.want(e.do("GET", "/v1/"+own[:i]+strings.ToUpper(own[i:i+1])+own[i+1:], nil, ""), 404, protocol.CodeMailboxNotFound)
+	i := 2 + strings.IndexAny(own[2:], "abcdefghijklmnopqrstuvwxyz") // one letter in capitals
+	e.want(e.do("GET", "/v1/"+own[:i]+strings.ToUpper(own[i:i+1])+own[i+1:], nil, ""), 400, protocol.CodeInvalidAddress)
 	e.want(e.do("GET", r.path(""), nil, ""), 200, "")
 	e.want(e.do("GET", r.path("/messages"), nil, pass), 200, "")
 }

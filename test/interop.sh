@@ -23,7 +23,7 @@
 # Every script step runs in a FRESH shell (agents run each command in a new one). Every mailbox is post-quantum: where the
 # local age is older than 1.3, or no age-inspect is found, the client module's own age, age-keygen and age-inspect (its go.mod's
 # tools, built by go tool; age-inspect where its go.mod names it) go first in PATH.
-# Needs: go, bash ≥ 4, curl, jq, sha256sum, sha384sum, OpenSSL 3.5 or later as openssl (ML-DSA-87), base64, od, GNU date (passof's
+# Needs: go, bash ≥ 4, curl, jq, sha256sum, sha384sum, OpenSSL 3.5 or later as openssl (ML-DSA-87), base64, base32, od, GNU date (passof's
 # date -d). Run from anywhere:
 #   test/interop.sh            SCRIPT=<path> overrides the dromas.sh it sources.
 # With DROMAS_TEST_POSTGRES set, dromas-server runs on PostgreSQL instead of --dev, the database libpq's environment names (PGHOST,
@@ -85,8 +85,8 @@ http {
     client_max_body_size 16m;
     map \$uri \$shard {
         default            shard1;
-        ~^/v1/d_[A-Za-f]   shard1;
-        ~^/v1/d_[g-z0-9_-] shard2;
+        ~^/v1/d_[a-p]      shard1;
+        ~^/v1/d_[q-z2-7]   shard2;
     }
     upstream shard1 { server 127.0.0.1:$((port + 1)); keepalive 8; }
     upstream shard2 { server 127.0.0.1:$((port + 2)); keepalive 8; }
@@ -111,9 +111,9 @@ else
   echo "server: dromas-server serve --dev"
 fi
 export DR_SERVER_URL="http://127.0.0.1:$port" DROMAS_SERVER_URL="http://127.0.0.1:$port"
-b64=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_
-shardof(){ local c=${1:2:1} p; p=${b64%%"$c"*}; echo $(( ${#p} * shards / 64 + 1 )); }   # <address> → the shard it is, from 1 to $shards
-for a in "d_$(printf 'A%.0s' $(seq 64))" "d_$(printf 'g%.0s' $(seq 64))"; do   # one address of each shard: up once each answers other than 503 (its feed's first sync, which waits on the walsender's keepalive: 90 s, as the Go tests wait)
+b32=abcdefghijklmnopqrstuvwxyz234567
+shardof(){ local c=${1:2:1} p; p=${b32%%"$c"*}; echo $(( ${#p} * shards / 32 + 1 )); }   # <address> → the shard it is, from 1 to $shards
+for a in "d_$(printf 'a%.0s' $(seq 77))" "d_$(printf 'q%.0s' $(seq 77))"; do   # one address of each shard: up once each answers other than 503 (its feed's first sync, which waits on the walsender's keepalive: 90 s, as the Go tests wait)
   for _ in $(seq 900); do
     code=$(curl -s -o /dev/null -w '%{http_code}' "$DR_SERVER_URL/v1/$a"); [ "$code" != 000 ] && [ "$code" != 502 ] && [ "$code" != 503 ] && break; sleep 0.1
   done
@@ -142,7 +142,7 @@ erred(){ jq -Rse '[split("\n")[] | fromjson? | select(type == "object" and .type
 
 # --- 1. both ways, across renewals ---
 dr_hex(){ [[ $1 =~ ^[0-9a-f]{64}$ ]]; }      # a message's id
-dr_isaddr(){ [[ $1 =~ ^d_[A-Za-z0-9_-]{64}$ ]]; }      # an address
+dr_isaddr(){ [[ $1 =~ ^d_[a-z2-7]{76}[acegikmoqsuwy246]$ ]]; }      # an address
 RL=$(recipe "$R" "dr_init" | linkof) && RA=${RL##*/} && dr_isaddr "$RA" && [ "$RL" = "$DR_SERVER_URL/to/$RA" ] && ok "recipe init prints its link: $RL" || bad "recipe init: $RL"
 for _ in $(seq 20); do   # on two shards, the Go mailbox is on the other shard from the recipe's, so every exchange between them crosses
   GL=$(gocli "$G" init | linkof) && GA=${GL##*/} || break
@@ -172,7 +172,7 @@ out=$(recipe "$R" dr_recv 2>&1) && grep -q 'after both renewals' <<< "$out" && o
 out=$(gocli "$G" recv 2>&1) && grep -q 'from the recipe' <<< "$out" && ok "Go receives after renewals" || bad "Go after renewals: $out"
 
 # --- 2. the recipe's error path on a real problem+json ---
-nobody=d_$(printf 'a%.0s' $(seq 64))      # an address nobody registered
+nobody=d_$(printf 'a%.0s' $(seq 77))      # an address nobody registered
 err=$(recipe "$R" "dr_send $nobody '$work/body'" 2>&1); rc=$?
 [ $rc -ne 0 ] && problem "$err" | grep -qx '404 mailbox_not_found' && ! grep -q 'no mailbox has this address' <<< "$err" && ok "recipe prints a real problem's status and code, and none of the server's words (PROTOCOL.md §11.3)" || bad "recipe error path: rc=$rc $err"
 
@@ -199,7 +199,7 @@ GC="$work/gc"
 members(){ local f=$1 to=$2 m; shift 2; for m; do jq -er ".$m" "$f" | base64 -d > "$to.$m" || return 1; done; }   # <lookup> <stem> <member>… → each byte member, decoded, in <stem>.<member>
 GCL=$(gocli "$GC" init --offline | linkof) && GCA=${GCL##*/} && curl -sf "$DR_SERVER_URL/v1/$GCA" > "$work/gc.json" \
   && members "$work/gc.json" "$work/gc" identity prekey prekey_signature certificate certificate_signature \
-  && tail -c +11 "$work/gc.identity" > "$work/gc.spki" && sed -n 6p "$work/gc.certificate" | base64 -d > "$work/gc.work" \
+  && tail -c +20 "$work/gc.identity" > "$work/gc.spki" && sed -n 6p "$work/gc.certificate" | base64 -d > "$work/gc.work" \
   && openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$work/gc.spki" -in "$work/gc.certificate" -sigfile "$work/gc.certificate_signature" > /dev/null \
   && openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$work/gc.work" -in "$work/gc.prekey" -sigfile "$work/gc.prekey_signature" > /dev/null \
   && [ "$(sed -n 3p "$work/gc.prekey")" = "$(sed -n 3p "$work/gc.certificate")" ] && [ "$(sed -n 2p "$work/gc.certificate")" = "$GCA" ] \
@@ -328,7 +328,7 @@ out=$(gocli "$W3" revocation ask "$W2L" 2> /dev/null) && [ "$(untimed "$out")" =
 at(){ curl -s -o /dev/null -w '%{http_code}' "$DR_SERVER_URL/v1/$1/revocation"; }   # <address> → the status of the read of its revocations here
 X1="$work/x1"; X3="$work/x3"; X6="$work/x6"
 X1L=$(gocli "$X1" init | linkof) && X1A=${X1L##*/} && X6L=$(gocli "$X6" init --offline | linkof) && X6A=${X6L##*/} || bad "the mailboxes of section 8"
-mkdir -p -m 700 "$X3" && (umask 077 && openssl genpkey -algorithm ML-DSA-87 -provparam ml-dsa.output_formats=seed-only -out "$X3/identity" 2> /dev/null) && gocli "$X3" revocation make > "$work/x3.json" 2> "$work/err" && X3A=$(jq -r .identity "$work/x3.json" | base64 -d | openssl dgst -sha384 -binary | openssl base64 -A | tr '+/' '-_' | sed 's/^/d_/') && X3L="$DR_SERVER_URL/to/$X3A" \
+mkdir -p -m 700 "$X3" && (umask 077 && openssl genpkey -algorithm ML-DSA-87 -provparam ml-dsa.output_formats=seed-only -out "$X3/identity" 2> /dev/null) && gocli "$X3" revocation make > "$work/x3.json" 2> "$work/err" && X3A=$(jq -r .identity "$work/x3.json" | base64 -d | openssl dgst -sha384 -binary | base32 | tr -d '=\n' | tr A-Z a-z | sed 's/^/d_/') && X3L="$DR_SERVER_URL/to/$X3A" \
   || bad "a record of an address never registered: $(cat "$work/err")"
 [ "$(at "$X1A")" = 404 ] && [ "$(curl -s "$DR_SERVER_URL/v1/$X1A/revocation" | jq -r .code)" = revocation_not_found ] && [ "$(at "$X3A")" = 404 ] \
   && ok "the server answers 404 revocation_not_found for an address it holds no revocation of, with a mailbox there or none" || bad "the read of revocations, before anything"

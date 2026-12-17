@@ -12,17 +12,17 @@ import (
 // Shard is the part of the addresses one process answers for, when the
 // reverse proxy in front sends each mailbox's calls to one process by its
 // address (ARCHITECTURE.md § Routing by address). An address is "d_" and
-// base64url of a SHA-384, so its first character after "d_" is uniform over
-// base64url's 64 values: shard I of N, N a power of two up to 64 and I
-// from 1 to N, is the characters whose value v has v*N/64 == I-1, v being
-// the top six bits of the address's first byte. Shards of different N may sit side by side, so one half splits
+// base32 of a SHA-384, so its first character after "d_" is uniform over
+// base32's 32 values: shard I of N, N a power of two up to 32 and I from 1
+// to N, is the characters whose value v has v*N/32 == I-1, v being the top
+// five bits of the address's first byte. Shards of different N may sit side by side, so one half splits
 // into two quarters with the other half untouched. The zero Shard is every
 // address.
 type Shard struct{ I, N int }
 
 // maxShards is the number of values an address's first character after "d_"
-// takes: the top six bits of its first byte.
-const maxShards = 64
+// takes: the top five bits of its first byte.
+const maxShards = 32
 
 // ParseShard reads a shard written "I/N" (Shard.String); "" is every address.
 func ParseShard(s string) (Shard, error) {
@@ -53,7 +53,7 @@ func (s Shard) owns(addr string) bool {
 		return true
 	}
 	a, err := protocol.ParseAddress(addr)
-	return err != nil || int(a[0]>>2)*s.N/maxShards == s.I-1
+	return err != nil || int(a[0]>>3)*s.N/maxShards == s.I-1
 }
 
 // owned answers 503 to a call for a mailbox outside this process's shard,

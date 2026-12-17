@@ -19,21 +19,21 @@ import (
 	"github.com/dromas-dev/dromas-client/protocol"
 )
 
-// base64urlAlphabet is RFC 4648 §5's, each character at its value: what a
-// reverse proxy in front matches a path's characters against, apart from how
-// Shard reads an address's bytes.
-const base64urlAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+// base32Alphabet is RFC 4648 §6's in lowercase, each character at its value:
+// what a reverse proxy in front matches a path's characters against, apart
+// from how Shard reads an address's bytes.
+const base32Alphabet = "abcdefghijklmnopqrstuvwxyz234567"
 
 // proxyShard is the shard of n a reverse proxy in front sends a path to, as
 // a map over the path does, counted from 0 (shard I is index I-1): the first
-// character after /v1/d_, by its base64url value; a path naming no mailbox
+// character after /v1/d_, by its base32 value; a path naming no mailbox
 // goes to the first shard.
 func proxyShard(path string, n int) int {
 	rest, ok := strings.CutPrefix(path, "/v1/"+protocol.AddressForm+"_")
 	if !ok || rest == "" {
 		return 0
 	}
-	v := strings.IndexByte(base64urlAlphabet, rest[0])
+	v := strings.IndexByte(base32Alphabet, rest[0])
 	if v < 0 {
 		return 0
 	}
@@ -82,7 +82,7 @@ func TestEveryAddressIsOneShards(t *testing.T) {
 
 func TestAShardIsIOfAPowerOfTwo(t *testing.T) {
 	t.Parallel()
-	for _, s := range []string{"1/1", "1/2", "2/2", "4/4", "64/64"} {
+	for _, s := range []string{"1/1", "1/2", "2/2", "4/4", "32/32"} {
 		sh, err := ParseShard(s)
 		if err != nil || sh.String() != s {
 			t.Errorf("%q: %v, %v", s, sh, err)
@@ -91,7 +91,7 @@ func TestAShardIsIOfAPowerOfTwo(t *testing.T) {
 	if sh, err := ParseShard(""); err != nil || sh.N > 1 || !sh.owns("d_x") {
 		t.Errorf(`"": %v, %v: want every address`, sh, err)
 	}
-	for _, s := range []string{"1", "/2", "0/2", "3/2", "-1/2", "1/3", "1/0", "0/0", "1/128", "a/b", "1/2/4", " 1/2"} {
+	for _, s := range []string{"1", "/2", "0/2", "3/2", "-1/2", "1/3", "1/0", "0/0", "1/64", "a/b", "1/2/4", " 1/2"} {
 		if _, err := ParseShard(s); err == nil {
 			t.Errorf("%q is taken as a shard", s)
 		}

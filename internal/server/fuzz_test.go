@@ -455,7 +455,7 @@ func readFuzzVectors(f *testing.F) fuzzVectors {
 			Identity: read(m + "/identity.doc"), Prekey: read(m + "/prekey-1.txt"), PrekeySignature: read(m + "/prekey-1.txt.sig"),
 			Certificate: cert, CertificateSignature: sig})}
 	}
-	nobody := "/v1/d_" + strings.Repeat("A", 64) // an address nobody registered
+	nobody := "/v1/d_" + strings.Repeat("a", 77) // an address nobody registered
 	ciphertext := read("message/a-to-b.age")
 	send := fuzzCall{"POST", path("b", "/messages?"+protocol.SendQuery{Statement: protocol.StatementHash(read("b/prekey-1.txt"))}.Encode()), pass("a"), latest, ciphertext}
 	msg := path("b", "/messages/"+hexID(sha256.Sum256(ciphertext)))

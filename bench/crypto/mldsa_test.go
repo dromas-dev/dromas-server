@@ -7,8 +7,8 @@ import (
 )
 
 // A pass statement, as a mailbox signs one (PROTOCOL.md §8): the tag, an
-// address of 66 characters, a rank, a server name and a time.
-var passStatement = []byte("dromas-pass-v1\n" + strings.Repeat("a", 66) + "\n1781000000\ndromas.dev\n2026-12-16T00:00:00Z\n")
+// address of 79 characters, a rank, a server name and a time.
+var passStatement = []byte("dromas-pass-v1\n" + strings.Repeat("a", 79) + "\n1781000000\ndromas.dev\n2026-12-16T00:00:00Z\n")
 
 // What the server does for each new pass: one ML-DSA-87 verify of the pass
 // statement, and one more of the certificate statement, of about 3,580
