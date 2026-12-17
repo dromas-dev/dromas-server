@@ -40,7 +40,7 @@ var linkCSP = func() string {
 // linkPage serves the page a mailbox's link opens, <server>/to/<address>: what
 // dromas is, for whoever was handed the link. It is fixed text, the
 // address and the link itself, never text a mailbox supplied, for any
-// address in the form clients take, "d_" and 64 characters of base64url; it reads no store, so it
+// address in its one form, "d_" and 77 characters of lowercase base32; it reads no store, so it
 // answers before the API is ready. The link is a send capability: the page
 // keeps it out of Referer headers and search engines.
 func (s *Server) linkPage() http.Handler {

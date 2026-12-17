@@ -10,7 +10,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1
 	github.com/aws/smithy-go v1.29.0
 	github.com/dchest/siphash v1.2.3
-	github.com/dromas-dev/dromas-client v0.6.16-0.20261216080004-1debc6c9aa3a
+	github.com/dromas-dev/dromas-client v0.6.16-0.20261217172714-9e3e1f75ee3e
 	github.com/jackc/pglogrepl v0.0.0-20261003132456-662581bb6bb6
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/pressly/goose/v3 v3.30.2

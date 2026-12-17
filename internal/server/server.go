@@ -875,14 +875,15 @@ func (p *pacedWriter) Write(b []byte) (int, error) {
 // Unwrap lets http.ResponseController reach the connection.
 func (p *pacedWriter) Unwrap() http.ResponseWriter { return p.ResponseWriter }
 
-// pathAddr reads the address in the URL path, "d_" and 64 characters of
-// base64url: one mailbox has one URL, so any other form, another form's name
-// or the bytes bare among them, is no address. Then it holds the query to params, the parameters the call takes
-// (queryOf).
+// pathAddr reads the address in the URL path, its segment percent-decoded
+// (PROTOCOL.md §4.3): "d_" and 77 characters of lowercase base32, compared
+// exactly, so any other text, another form's name, capitals or the bytes bare
+// among them, is no address. Then it holds the query to params, the
+// parameters the call takes (queryOf).
 func pathAddr(r *http.Request, params ...string) (protocol.Address, error) {
 	a, err := protocol.ParseAddress(r.PathValue("address"))
 	if err != nil {
-		return a, fail(protocol.CodeInvalidAddress, "an address is \"d_\" and 64 characters of base64url", "the path does not name an address")
+		return a, fail(protocol.CodeInvalidAddress, "an address is \"d_\" and 77 characters of lowercase base32", "the path does not name an address")
 	}
 	if _, err := queryOf(r, params...); err != nil {
 		return a, err
@@ -1276,12 +1277,13 @@ func pathID(r *http.Request) ([32]byte, error) {
 	return id, err
 }
 
-// nameRun is a run of 64 or more letters, digits, "-" and "_": every address
-// ("d_" and 64 of base64url, whose "-" and "_" fall anywhere in it) and message
-// id (64 hex), wherever a log line holds one.
-var nameRun = regexp.MustCompile(`[0-9A-Za-z_-]{64,}`)
+// nameRun is a run of 64 or more letters, digits and "_": every address ("d_"
+// and 77 of lowercase base32, in either case) and message id (64 hex),
+// wherever a log line holds one. A run is named lowered (logKey.name), so an
+// address in capitals has the name it has in lowercase.
+var nameRun = regexp.MustCompile(`[0-9A-Za-z_]{64,}`)
 
-// redact replaces each run of 64 or more letters, digits, "-" and "_" in a log
+// redact replaces each run of 64 or more letters, digits and "_" in a log
 // line with the name logNames gives it: no log line carries an address or a
 // message id, in a path, a store's error or anywhere else
 // (dromas-dev/dromas-server#9).

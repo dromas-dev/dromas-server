@@ -104,7 +104,7 @@ func closesWithin(conn net.Conn, d time.Duration) (bool, string) {
 // answer goes out after it (#82), then the connection ends.
 func TestABodyThatStopsIsCutBehindEveryAnswer(t *testing.T) {
 	t.Parallel()
-	nobody := "d_" + strings.Repeat("ab", 32)
+	nobody := "d_" + strings.Repeat("ab", 38) + "a"
 	cases := []struct {
 		name    string
 		limits  func(*Limits)
@@ -180,7 +180,7 @@ func TestABodyThatStopsIsCutBehindEveryAnswer(t *testing.T) {
 // error for the trailer is not the deadline's.
 func TestAChunkedBodyCutInItsTrailerIs408(t *testing.T) {
 	t.Parallel()
-	nobody := "d_" + strings.Repeat("ab", 32)
+	nobody := "d_" + strings.Repeat("ab", 38) + "a"
 	head := "PUT /v1/" + nobody + " HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
 	for _, c := range []struct{ name, req string }{
 		{"stops in a chunk's data (control)", head + "a\r\n{\"x"},
@@ -224,7 +224,7 @@ func TestAnAnswerWrittenFirstOutlivesTheDrainOfItsBody(t *testing.T) {
 	if testing.Short() {
 		t.Skip("long: -short skips it; scripts/check.sh full and CI run it")
 	}
-	nobody := "d_" + strings.Repeat("ab", 32)
+	nobody := "d_" + strings.Repeat("ab", 38) + "a"
 	cases := []struct {
 		name   string
 		limits func(*Limits)
@@ -378,7 +378,7 @@ func TestAnAnswerNeverReadIsCut(t *testing.T) {
 	r := e.raw().register(protocol.MaxPrekeyLifetime)
 	pass := r.pass(1)
 	tag := e.do("GET", r.path("/messages"), nil, pass).header.Get("ETag")
-	nobody := "d_" + strings.Repeat("ab", 32)
+	nobody := "d_" + strings.Repeat("ab", 38) + "a"
 	cases := []struct {
 		name, req string
 		once      bool
@@ -524,7 +524,7 @@ func TestAPacedBodysDeadlineEndsWithTheBody(t *testing.T) {
 		_ = resp.Body.Close()
 		return resp.StatusCode
 	}
-	nobody := "/v1/" + "d_" + strings.Repeat("ab", 32)
+	nobody := "/v1/" + "d_" + strings.Repeat("ab", 38) + "a"
 	if got := do("GET", nobody, ""); got != http.StatusNotFound {
 		t.Fatalf("before: %d", got)
 	}

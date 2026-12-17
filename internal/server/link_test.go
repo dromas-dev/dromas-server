@@ -28,7 +28,7 @@ func TestNoPagesButTheLinkPage(t *testing.T) {
 			t.Errorf("GET %s: %d", p, resp.StatusCode)
 		}
 	}
-	resp, err := http.Get(srv.URL + "/v1/" + "d_" + strings.Repeat("a", 64))
+	resp, err := http.Get(srv.URL + "/v1/" + "d_" + strings.Repeat("a", 77))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,8 +38,8 @@ func TestNoPagesButTheLinkPage(t *testing.T) {
 	}
 }
 
-// A mailbox's link opens a page for any 64 lowercase hex characters, the form
-// clients take, while the API is still 503: fixed text, the address and the
+// A mailbox's link opens a page for any address, "d_" and 77 characters of
+// lowercase base32, while the API is still 503: fixed text, the address and the
 // link, kept out of Referer headers and search engines. Anything else is
 // 404. A server with no names of its own (the dev server's) names itself as
 // the request does.
@@ -58,7 +58,7 @@ func TestLinkPage(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp, string(b)
 	}
-	a := "d_" + strings.Repeat("ab", 32)
+	a := "d_" + strings.Repeat("ab", 38) + "a"
 	resp, body := get(http.MethodGet, "/to/"+a)
 	h := resp.Header
 	if resp.StatusCode != http.StatusOK || h.Get("Content-Type") != "text/html; charset=utf-8" || h.Get("Cache-Control") != pageMaxAge ||
@@ -81,10 +81,14 @@ func TestLinkPage(t *testing.T) {
 	if resp, got := get(http.MethodGet, "/to/"+a+"?utm_source=chat&x=1"); resp.StatusCode != http.StatusOK || got != body {
 		t.Errorf("GET /to/<address> with a query: %d, the same page %v", resp.StatusCode, got == body)
 	}
+	// Its path segment is read percent-decoded (PROTOCOL.md §4.3).
+	if resp, got := get(http.MethodGet, "/to/d%5F"+a[2:]); resp.StatusCode != http.StatusOK || got != body {
+		t.Errorf("GET /to/<address> with its _ percent-encoded: %d, the same page %v", resp.StatusCode, got == body)
+	}
 	if resp, _ := get(http.MethodPost, "/to/"+a); resp.StatusCode == http.StatusOK {
 		t.Error("POST: 200")
 	}
-	for _, p := range []string{"/to/" + strings.ToUpper(a), "/to/" + a[:63], "/to/" + a + "0", "/to/" + a + "/", "/to/", "/to/%3Cscript%3E" + a[13:]} {
+	for _, p := range []string{"/to/" + strings.ToUpper(a), "/to/" + a[:78], "/to/" + a + "a", "/to/" + a + "/", "/to/", "/to/%3Cscript%3E" + a[13:]} {
 		if resp, body := get(http.MethodGet, p); resp.StatusCode != http.StatusNotFound || strings.Contains(body, "dromas send") {
 			t.Errorf("GET %s: %d", p, resp.StatusCode)
 		}
@@ -117,7 +121,7 @@ func TestTheLinkPageNamesItsOwnServer(t *testing.T) {
 			srv := httptest.NewServer(apitest.Handler(t, New(Config{Store: NewMemStore(time.Now), Limits: relaxed(),
 				Names: []string{"mail.example", "mail.example:8443"}, TrustedProxies: c.proxies}).Handler()))
 			defer srv.Close()
-			a := "d_" + strings.Repeat("ab", 32)
+			a := "d_" + strings.Repeat("ab", 38) + "a"
 			req, _ := http.NewRequest(http.MethodGet, srv.URL+"/to/"+a, nil)
 			req.Host = c.host
 			req.Header.Set("X-Forwarded-Proto", c.proto)
