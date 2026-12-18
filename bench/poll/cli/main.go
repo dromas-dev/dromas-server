@@ -14,9 +14,10 @@ import (
 )
 
 // With one argument, N, it polls ../srv, a model with nothing but an HMAC
-// check of a bearer token and a map lookup, N times. With three, N URL AUTHORIZATION, it polls URL with that Authorization
-// value: a real dromas-server, a mailbox's /messages, and the contents of the mailbox's
-// pass file.
+// check of a bearer token and a map lookup, N times. With three, N URL
+// AUTHORIZATION, it polls URL with that Authorization value: a real
+// dromas-server, a mailbox's /messages, and the mailbox's pass, the file the
+// client repo's sh/dromas.sh keeps it in (../../README.md).
 func main() {
 	n, _ := strconv.Atoi(os.Args[1])
 	H := make([]byte, 32)

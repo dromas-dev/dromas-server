@@ -167,9 +167,8 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request) error {
 	// first is in them waits for it, and is answered as step 6 answers a
 	// post of bytes the mailbox holds, or with the first's own refusal, which a
 	// post from the same sender would meet as well. A refusal of another
-	// sender's post may be that sender's alone (its ACL entry, its sends, its
-	// key type), so a post handed one is made again, in a call of its own
-	// sender's. Each call runs apart from the request that leads it, so its
+	// sender's post may be that sender's alone (its ACL entry, its sends), so
+	// a post handed one is made again, in a call of its own sender's. Each call runs apart from the request that leads it, so its
 	// caller going fails none of the others, and each of its reads is
 	// bounded (deliver).
 	p := &post{from: from, by: by, to: to, id: sha256.Sum256(ciphertext), ciphertext: ciphertext, stanzas: stanzas, q: q, sender: sender, rcpt: rcpt, lim: lim, now: now}
