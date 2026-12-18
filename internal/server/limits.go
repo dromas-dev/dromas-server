@@ -53,7 +53,7 @@ type Limits struct {
 	RequestBurst  int
 	RequestRefill time.Duration
 	// RangeRequests is the flood budget of an IPv6 /48, beside the /64's: a
-	// last-resort clamp, each call it counts up to two signature checks.
+	// last-resort clamp, each call it counts up to four signature checks.
 	RangeRequestBurst  int
 	RangeRequestRefill time.Duration
 
@@ -716,9 +716,9 @@ func hostAddr(host string) (netip.Addr, bool) {
 
 // headBytes is the head the longest call needs: a pass as long as one can be,
 // with 2 KiB for its request line and the other headers a client and a proxy
-// in front of it send, rounded up to a power of two. A pass is as long as
-// the signature bound, protocol.MaxSignature, so a key type with longer
-// signatures raises it with the client release that defines that type.
+// in front of it send, rounded up to a power of two. A pass is at most
+// protocol.MaxPassAuthorization long, so a key type with longer signatures
+// raises it with the client release that defines that type.
 func headBytes() int {
 	n := 1 << 10
 	for n < protocol.MaxPassAuthorization+2<<10 {
