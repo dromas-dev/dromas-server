@@ -44,7 +44,7 @@ The major version is the protocol's, shared with the client: both are 0.x until 
 
 ### Verify a release
 
-In these commands, replace `<tag>` with the release's tag, such as `v0.6.11`, `<version>` with the tag without its `v`, and `dromas-server_*_linux_amd64.tar.gz` with the file you downloaded. The workflow runs each of them on the release as published.
+In these commands, replace `<tag>` with the release's tag, such as `v0.7.0`, `<version>` with the tag without its `v`, and `dromas-server_*_linux_amd64.tar.gz` with the file you downloaded. The workflow runs each of them on the release as published.
 
 With `gh` 2.102.0 or later, check a file against the release, and check that this repo's release workflow built it from the tag on a GitHub-hosted runner. Keep `--source-ref`: without it, an attestation the workflow made on any branch passes.
 
