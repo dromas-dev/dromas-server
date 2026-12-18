@@ -197,7 +197,7 @@ func certAt(t *testing.T, r *raw, serial uint64, after, before time.Time) *signe
 // and no longer than the server's maximum, which the refusal carries in
 // max_certificate_lifetime_seconds. Nothing more: one begun this second is taken. One
 // longer than the protocol's maximum is no certificate any verifier takes
-// (PROTOCOL.md §5.2), whatever the server's maximum. A renewal under the
+// (PROTOCOL.md §7), whatever the server's maximum. A renewal under the
 // mailbox's current certificate is not held to the maximum again, so a lower
 // maximum strands no mailbox.
 func TestTheSanityRefusals(t *testing.T) {

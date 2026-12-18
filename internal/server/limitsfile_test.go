@@ -240,7 +240,7 @@ func TestAPollIntervalUnderASecondIsRefused(t *testing.T) {
 
 // A longest certificate that is not above the message TTL and the hour
 // together signs no message (PROTOCOL.md §11.18), and one above the
-// protocol's maximum no verifier takes (§5.2): each is refused, naming its
+// protocol's maximum no verifier takes (§7): each is refused, naming its
 // member. Control: a second above the least, the default and the protocol's
 // maximum pass.
 func TestAMaximumCertificateThatSignsNoMessageIsRefused(t *testing.T) {
