@@ -8,7 +8,10 @@
 #   3. after docker compose down and up, the volumes kept, the same two mailboxes exchange another.
 # Each mailbox is given its server and CA file at init, which writes them into its own config file, and the client's environment
 # variables for them are unset: no call here reaches any other server system.
-# Needs: docker with compose, go, jq, openssl, and ports 80 and 443 free. Run from anywhere: test/compose.sh
+# Caddy's ports are published on 127.0.0.1 alone, where the file publishes them on every address: a GitHub runner can have a process
+# of its own on 127.0.0.2:443, which a bind to every address collides with and one to 127.0.0.1 does not.
+# Needs: docker with compose (2.24.4 or later, for !override), go, jq, openssl, and 127.0.0.1's ports 80 and 443 free. Run from
+# anywhere: test/compose.sh
 # The compose project is its own, dromas-compose-test, removed with its volumes however a run ends. The work dir is mktemp -d's, under
 # $TMPDIR or /tmp; a run that passes deletes it, and one that fails names it and shows each service's log.
 set -uo pipefail
@@ -17,7 +20,12 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/dromas-compose.XXXXXX") || { echo "no work dir
 pass=0; fail=0
 ok(){ echo "PASS $*"; pass=$((pass + 1)); }
 bad(){ echo "FAIL $*"; fail=$((fail + 1)); }
-compose(){ docker compose -p dromas-compose-test -f "$repo/examples/docker-compose.yaml" --env-file "$work/.env" "$@"; }
+compose(){ docker compose -p dromas-compose-test -f "$repo/examples/docker-compose.yaml" -f "$work/ports.yaml" --env-file "$work/.env" "$@"; }
+cat > "$work/ports.yaml" <<'EOF'
+services:
+  caddy:
+    ports: !override ["127.0.0.1:80:80", "127.0.0.1:443:443", "127.0.0.1:443:443/udp"]
+EOF
 trap 'rc=$?; [ "$rc" -eq 0 ] || { echo "work dir: $work"; compose logs --no-color --tail 40; }; compose down -v > /dev/null 2>&1 || { echo "docker compose down -v failed: the project dromas-compose-test is left"; rc=1; }; [ "$rc" -eq 0 ] && rm -rf "$work"; exit "$rc"' EXIT
 
 export PATH=$PATH:/usr/local/go/bin
